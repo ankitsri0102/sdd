@@ -29,7 +29,9 @@ If anything in the brief is ambiguous or contradicts the code, **ask now**, by r
 
 1. **Follow the steps in order, with TDD.**
    1. Write the failing test.
-   2. Run it and **watch it fail for the expected reason**.
+   2. Run it through `python3 <skill-dir>/scripts/sdd-task.py red <feature> <task> --test "<cmd>"`
+      and **watch it fail for the expected reason**. The brief names the feature and task. This
+      records the RED evidence your reviewer sees; production code edits may be blocked until it exists.
    3. Write the minimal code.
    4. Run it and watch it pass.
    5. Run the full suite.

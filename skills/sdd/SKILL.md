@@ -99,12 +99,20 @@ project" notes in the stages.
 - **Spec approval.** Only the user approves. After they explicitly approve in chat ("approved",
   "looks good, go"), set `Status: approved` and copy `Spec-Hash` from `--stamp` into
   `Approved-Hash:`. Any later edit to the spec breaks that match, and the script sends the
-  feature back for re-approval (`spec / approval_stale`).
+  feature back for re-approval (`spec / approval_stale`). With the SDD hooks installed, the
+  approval must be in the user's own chat message: the hook logs it to `.sdd/approvals.jsonl`,
+  and the script rejects a stamp with no matching entry (`approval_unlogged`).
 - **Plan approval and mode.** The user approves the audited plan and picks `Mode: subagent`
   (a fresh agent per task plus a reviewer; best quality) or `Mode: inline` (cheaper; one
   review at the end). Recommend one and give your reason.
 - **Integration.** Merge, PR, keep or discard. See `disciplines/finishing-the-branch.md`.
   Discard requires the user to type the word `discard`.
+
+**Hooks.** As a plugin, SDD also installs Claude Code hooks (`hooks/hooks.json`, script
+`scripts/sdd-hook.py`). They block skipped steps: spec edits during implementation, hand-ticked
+boxes, code before a RED run or outside Stage 3. They ask before destructive commands, and they
+make you update the handoff before ending a turn. A denial names the step to take; take it.
+Never work around a hook.
 
 Between gates, **keep going**: no "should I continue?" stalls. Settle small ambiguities
 yourself and log each one as a Ruling (`protocols/ledger-and-rulings.md`). Stop only for the

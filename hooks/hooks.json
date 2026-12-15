@@ -1,0 +1,35 @@
+{
+  "description": "SDD guardrails: log user approvals, block skipped steps, require a handoff, restore state after compaction. Inert in repositories without docs/sdd/. SDD_GUARD=off disables the blocking hooks.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/sdd/scripts/sdd-hook.py\" prompt", "timeout": 20 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/sdd/scripts/sdd-hook.py\" pretool", "timeout": 20 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/sdd/scripts/sdd-hook.py\" stop", "timeout": 20 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "resume|compact",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/sdd/scripts/sdd-hook.py\" session", "timeout": 20 }
+        ]
+      }
+    ]
+  }
+}

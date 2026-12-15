@@ -26,8 +26,10 @@ the letter of this rule breaks its spirit too.
 1. **RED.** Write one minimal test for one behavior.
    - Give it a clear name that states the behavior (`rejects_negative_attempts`, not `test1`).
    - Use real code. Mock only at true boundaries: network, clock, filesystem when unavoidable.
-2. **Verify RED.** Run it. It must **fail, for the expected reason**: a missing function or a
-   wrong value, not a syntax error in the test.
+2. **Verify RED.** Run it with `sdd-task.py red <feature> <task> --test "<cmd>"`. It must **fail,
+   for the expected reason**: a missing function or a wrong value, not a syntax error in the test.
+   The script refuses a passing command and records the run for the ledger and the reviewer.
+   For an exception the user agreed to, use `--waive "<reason>"` instead.
    - It passes immediately? Then you're testing existing behavior, or the test is wrong. Fix the test.
 3. **GREEN.** Write the simplest code that passes. No extra features, no speculative options,
    no refactoring of other code.
