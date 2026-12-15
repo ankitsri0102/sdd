@@ -43,6 +43,22 @@ want to skip ahead "because it's simple", that is the signal to run the script a
 
 Artifacts live in `docs/sdd/<feature>/`. Scratch files live in `.sdd/<feature>/` (git-ignored).
 
+**Shipping in increments.**
+- **Within a feature:** the P1 stories are the MVP. A `## Release: <name>` cut-line in
+  `tasks.md` makes the phases above it ship first. They are validated into
+  `validation-<name>.md` and integrated before later phases start (`stages/2-task-list-and-audit.md`).
+- **Across features:** work bigger than one feature starts with `docs/sdd/roadmap.md`, which
+  the user approves. It lists features in priority order under releases, MVP first
+  (`stages/1-spec-generation.md`, "Roadmap"). `assess` picks the next roadmap feature when one
+  is done, and reports each release's progress.
+
+**Architecture decisions.** The stack and every other hard-to-reverse choice (data store,
+hosting, identity, integration style) are ADRs in `docs/sdd/adr/` (`templates/adr.md`): options
+weighed against the NFRs and the organisation's constraints, the pick, its consequences. A new
+project writes them before its first spec; any feature that adds such a choice writes one
+(`stages/1-spec-generation.md`, "Architecture decisions"). Specs cite them; the plan auditor and
+final reviewer hold the code to them.
+
 ## Profiles
 
 `spec.md` records a `Profile:`. The script adds the profile file to its `read` list.
@@ -102,6 +118,13 @@ project" notes in the stages.
   feature back for re-approval (`spec / approval_stale`). With the SDD hooks installed, the
   approval must be in the user's own chat message: the hook logs it to `.sdd/approvals.jsonl`,
   and the script rejects a stamp with no matching entry (`approval_unlogged`).
+- **Roadmap approval.** Same rules as the spec: `Status: approved` plus `Approved-Hash:`
+  (Roadmap-Hash from `--stamp`), logged by the hook. New roadmap features wait for it
+  (`spec / roadmap_draft`, `roadmap_approval_*`); any edit to the roadmap needs it again.
+- **Decision acceptance.** Only the user accepts an ADR: `Status: accepted` plus
+  `Approved-Hash:` (its `ADR-<NNNN>-Hash` from `--stamp`), logged by the hook. A spec that cites
+  an ADR that isn't accepted, or was edited since, waits at `spec / adr_pending`. Change a
+  decision by superseding it with a new ADR, never by editing the accepted one.
 - **Plan approval and mode.** The user approves the audited plan and picks `Mode: subagent`
   (a fresh agent per task plus a reviewer; best quality; `[P]` batches run in parallel
   worktrees) or `Mode: inline` (cheaper; one review at the end). Recommend one and give your
@@ -111,7 +134,8 @@ project" notes in the stages.
 - **Existing code.** The user owns `docs/sdd/project.md`'s Protected paths and Hard rules, and
   decides whether to build on a red baseline (`implement / baseline_red`).
 - **Integration.** Merge, PR, keep or discard. See `disciplines/finishing-the-branch.md`.
-  Discard requires the user to type the word `discard`.
+  Discard requires the user to type the word `discard`. An increment (a release cut-line) has
+  its own finishing gate (`validate / increment_finish_pending`) before later phases start.
 
 **Hooks.** As a plugin, SDD also installs Claude Code hooks (`hooks/hooks.json`, script
 `scripts/sdd-hook.py`). They block skipped steps: spec edits during implementation, hand-ticked

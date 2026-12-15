@@ -4,9 +4,11 @@
 Python 3.8+ stdlib only. Wired up by hooks/hooks.json at the plugin root:
 
   sdd-hook.py prompt    UserPromptSubmit  When the user's own message approves, log the current Spec-Hash
-                                          (features in the spec stage) or Tasks-Hash (audited plans) to
-                                          .sdd/approvals.jsonl. assess-sdd-state.py accepts only logged
-                                          approvals once that file exists.
+                                          (features in the spec stage), Tasks-Hash (audited plans),
+                                          Roadmap-Hash (a roadmap awaiting approval) or the hash of each
+                                          ADR a spec cites that is not accepted yet to .sdd/approvals.jsonl.
+                                          assess-sdd-state.py accepts only logged approvals once that file
+                                          exists.
   sdd-hook.py pretool   PreToolUse        Deny: spec.md edits during implementation, hand-ticked task boxes,
                                           writes to evidence files, production code outside Stage 3 or before
                                           a RED run (or a pin, for a **Pin:** task). Ask: code edits on a main
@@ -119,7 +121,7 @@ class Repo:
 
     def state(self, feature):
         if feature not in self._states:
-            self._states[feature] = A.assess(self.root, feature)
+            self._states[feature] = A.assess(self.root, feature, roadmap=False)
         return self._states[feature]
 
     def active(self):
@@ -173,6 +175,16 @@ class Repo:
                     lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"),
                                              "feature": s["feature"], "kind": kind, "hash": h, "baseline": True,
                                              "prompt": "(approved before the SDD hooks were installed)"}))
+        rm = A.parse_roadmap(self.root) if self.root.is_dir() else None
+        if rm and rm["status"] == "approved" and rm["approved_hash"] == rm["hash"]:
+            lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_roadmap",
+                                     "kind": "roadmap", "hash": rm["hash"], "baseline": True,
+                                     "prompt": "(approved before the SDD hooks were installed)"}))
+        for a in (A.parse_adrs(self.root) if self.root.is_dir() else {}).values():
+            if a["state"] == "approval_unlogged" or a["state"] == "accepted":
+                lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_adr",
+                                         "kind": "adr", "hash": a["hash"], "adr": a["id"], "baseline": True,
+                                         "prompt": "(accepted before the SDD hooks were installed)"}))
         self._states.clear()
         approvals_path().parent.mkdir(parents=True, exist_ok=True)
         approvals_path().write_text("".join(l + "\n" for l in lines), encoding="utf-8")
@@ -212,6 +224,25 @@ def on_prompt(repo, data):
             with approvals_path().open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
             logged.append("%s of `%s` (%s-hash %s)" % (kind, s["feature"], "Spec" if kind == "spec" else "Tasks", h))
+    adrs = A.parse_adrs(repo.root)
+    for s in repo.active():
+        if s["stage"] != "spec" and s["status"] != "adr_pending":
+            continue
+        for a in (s.get("decisions") or {}).get("cited", []):
+            x = adrs.get(a)
+            if x and x["state"] not in ("accepted",) + A.ADR_CLOSED and a not in str(logged):
+                entry = {"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_adr", "kind": "adr",
+                         "hash": x["hash"], "adr": a, "session": data.get("session_id"), "prompt": prompt[:300]}
+                with approvals_path().open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry) + "\n")
+                logged.append("decision %s (%s-Hash %s)" % (a, a, x["hash"]))
+    rm = A.parse_roadmap(repo.root)
+    if rm and A.roadmap_approval(rm) != "approved" and str(A.assess(repo.root, None)["status"]).startswith("roadmap_"):
+        entry = {"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_roadmap", "kind": "roadmap",
+                 "hash": rm["hash"], "session": data.get("session_id"), "prompt": prompt[:300]}
+        with approvals_path().open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        logged.append("roadmap (Roadmap-Hash %s)" % rm["hash"])
     if logged:
         print("SDD hook: recorded the user's approval of the %s in .sdd/approvals.jsonl. If the user meant to "
               "approve, stamp it as the stage describes; otherwise ignore this." % "; ".join(logged))
@@ -488,6 +519,7 @@ def on_stop(repo, data):
     for s in repo.active():
         d = repo.root / s["feature"]
         times = [(d / n).stat().st_mtime for n in ARTIFACTS if (d / n).exists()]
+        times += [v.stat().st_mtime for v in d.glob("validation-*.md")]
         if not times:
             continue
         h = d / "handoff.md"

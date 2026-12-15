@@ -29,7 +29,9 @@ permission to break it.
 5. **Security.** Input validation, injection, secrets, authorization.
 6. **Tests.** Do they assert real behavior? Are there gaps at the integration level?
 7. **Production readiness.** Migrations, backward compatibility, configuration, docs, logs.
-8. **Project rules.** If `docs/sdd/project.md` exists, check every Hard rule against the diff,
+8. **Project rules.** Read the accepted ADRs the spec cites (`docs/sdd/adr/`): code that
+   contradicts one, or brings in a data store, framework or external service no ADR covers, is
+   **Critical**. If `docs/sdd/project.md` exists, check every Hard rule against the diff,
    and flag any change under a Protected path. A broken Hard rule is **Critical**. Check that
    each spec `## Impact` consumer still works with the change.
 

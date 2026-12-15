@@ -40,6 +40,12 @@ When the user asks to "run sdd" or types `/sdd …`:
 - In existing code: map the project into `docs/sdd/project.md` once; record the test baseline
   with `sdd-task.py baseline` before the first task; pin current behavior with `sdd-task.py pin`
   before changing it. Protected paths and Hard rules are the user's.
+- Large work starts with `docs/sdd/roadmap.md` (features by priority, MVP release first); only the
+  user approves it. A `## Release:` cut-line in `tasks.md` means the increment above it is
+  validated and shipped before any phase below it starts.
+- Hard-to-reverse choices (stack, data store, hosting, identity, integration style) are ADRs in
+  `docs/sdd/adr/`, written before a new project's first spec; only the user accepts them, and
+  an accepted ADR is superseded, never edited.
 - Respect the loop budget: `done` and `fix` refuse after 3 failures (one escalation allowed);
   then stop and ask the user.
 

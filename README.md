@@ -55,7 +55,7 @@ skills/sdd/
 ├── protocols/                   handoff · ledger-and-rulings (incl. stop conditions)
 ├── profiles/                    prototype (time-boxed, greenfield: idea → working prototype)
 ├── prompts/                     spec-reviewer · plan-auditor · implementer · task-reviewer · final-reviewer
-├── templates/                   project · spec · tasks · audit · validation · handoff
+├── templates/                   roadmap · adr · project · spec · tasks · audit · validation · handoff
 └── scripts/
     ├── assess-sdd-state.py      read-only state machine (the source of truth)
     ├── sdd-task.py              start / red / done / review / ruling / defer / descope,
@@ -74,8 +74,11 @@ AGENTS.md                        how non-Claude agents run the same workflow
 
 ```
 docs/sdd/project.md            committed: project context (existing code), shared by every feature
+docs/sdd/roadmap.md            committed: features in priority order, grouped into releases (large work)
+docs/sdd/adr/NNNN-<title>.md   committed: architecture decisions (stack, data, hosting, identity, ...)
 docs/sdd/<feature>/            committed: the durable record
   spec.md  tasks.md  audit.md  progress.md  validation.md  handoff.md
+  validation-<release>.md      one per release cut-line in tasks.md (an increment such as the MVP)
 .sdd/<feature>/                git-ignored scratch: baseline, briefs, reports, test logs, review diffs
 ```
 
@@ -173,6 +176,44 @@ SDD treats that as a first-class case:
   write `docs/sdd/project.md` while the choices are fresh, because the next feature lands in
   existing code. Writing it doesn't make the finished feature's validation stale.
 
+## MVPs and releases
+
+SDD ships value in slices, at two levels:
+
+- **Within a feature.** User stories are ranked; P1 is the MVP. The plan has one phase per
+  story, and each phase ends at a demo-able checkpoint. Add a `## Release: MVP` line after the
+  MVP phases, and those phases become an increment. Stage 3 stops at the line. Stage 4
+  validates the increment alone (`validation-mvp.md`), and you pick how it ships (merge, PR, or
+  keep going). Only then do the later phases start. Fixes for the MVP go above the line
+  (`## Fixes: MVP`). The line is part of the audited plan, so moving it is a scope change you
+  re-approve.
+- **Across features.** For a whole product or a large problem statement, Stage 1 first writes
+  `docs/sdd/roadmap.md`. It lists features in priority order under `## Release: <name>`
+  headings, MVP first, with `(after: …)` for ordering. You approve it like a spec. Each feature
+  then runs its own cycle. When one is done, `assess` moves to the next feature on the roadmap.
+  It tells you when a release is complete, and warns when work starts out of order or off the
+  roadmap.
+
+A finished feature stays done when later features change the code it validated. Once you've
+picked how it ships, it's closed.
+
+## Architecture decisions (ADRs)
+
+On a new project, the stack is not picked in passing. Before the first spec, Stage 1 writes an
+ADR in `docs/sdd/adr/` for each hard-to-reverse choice that applies: language and runtime,
+framework, data store, hosting and deployment, identity and access, integration style, tenancy
+and data residency, observability. Each ADR names the drivers (NFRs, compliance, what your team
+and ops already run), weighs at least two options against them, and records the pick and its
+consequences. You accept each one; the hook logs it, as with a spec.
+
+Specs cite the ADRs they rest on (`Stack: … (ADR-0001, ADR-0002)`). `assess` won't let a feature
+past its spec while a cited ADR is unaccepted or has been edited since you accepted it
+(`spec / adr_pending`). The plan auditor flags a plan that contradicts an accepted ADR, or that
+brings in a new data store, framework or service without one; the final reviewer checks the code
+the same way. Later features add ADRs when they make a new choice of that kind. To change your
+mind, write a new ADR that supersedes the old one. In existing code, the decisions already made
+are mapped into `project.md`, and existing ADRs elsewhere in the repo are linked from there.
+
 ## Multi-agent runs and loop budgets
 
 In subagent mode, Stage 3 runs a fresh implementer and a fresh reviewer per task. Two
@@ -234,8 +275,10 @@ claude plugin validate .                 # manifest and marketplace check
 
 | stage / status | Meaning | Next |
 |----------------|---------|------|
-| spec / no_feature, missing | Nothing yet | Brainstorm, then write the spec |
+| spec / no_feature, missing | Nothing yet | Brainstorm, then write the spec (large work: the roadmap first) |
+| spec / roadmap_draft, roadmap_approval_* | `roadmap.md` not approved (or edited since), and the next feature is on it | **User approves the roadmap** |
 | spec / draft | Open questions or not approved | Clarify, review, **user approves** |
+| spec / adr_pending | The approved spec cites an ADR that is missing, unaccepted, edited since acceptance, superseded or rejected | Fix or supersede the ADR, **user accepts it** |
 | spec / approval_unstamped, approval_stale | Approved without `Approved-Hash`, or edited since approval | **User re-approves**, stamp `Approved-Hash` |
 | spec / approval_unlogged | Stamped, but no matching approval from the user in `.sdd/approvals.jsonl` (hooks only) | **User approves in chat** |
 | spec / revision_requested | Validation found a requirement gap | Revise, re-approve |
@@ -249,6 +292,8 @@ claude plugin validate .                 # manifest and marketplace check
 | implement / stuck | A task spent its loop budget, even after one model escalation | **User decides**: re-plan, route to spec, or `unblock` |
 | implement / fixes_needed | Validation failed, no fix tasks yet | Add `## Fixes` tasks |
 | validate / pending, stale | Everything checked, or the code changed since validation | Gates, review, evidence matrix |
+| validate / increment_pending | Every task above a `## Release:` cut-line is done | Validate the increment into `validation-<name>.md` |
+| validate / increment_finish_pending | The increment passed | **User picks merge / PR / keep** for it; then later phases start |
 | done / finish_pending | Validation passed | **User picks merge / PR / keep** |
 | done / done | Integrated | Report rulings and deferred items |
 

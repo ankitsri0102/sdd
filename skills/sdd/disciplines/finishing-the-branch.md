@@ -2,6 +2,13 @@
 
 Applies after Stage 4 returns `Verdict: PASS`.
 
+**An increment (release cut-line)** uses the same steps, with three changes:
+- The menu has no discard.
+- Merge and PR keep the branch and the worktree, because the next increment continues on them.
+  For a PR, open it from a release branch cut at the validated commit
+  (`git branch <feature>-<name> <Commit>`). That way later increments don't land in it.
+- The choice is recorded in `validation-<name>.md`, and scratch is not cleaned up.
+
 ```
 NO INTEGRATION BEFORE GREEN. NO DELETION WITHOUT THE TYPED WORD "discard".
 ```

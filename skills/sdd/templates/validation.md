@@ -1,5 +1,6 @@
 # Validation: <Feature name>
 
+Increment: <whole feature | MVP: the release name, for validation-<name>.md>
 Verdict: <PASS | FAIL>
 Route: <none | implement | spec>
 Reviewer: <subagent model | self (no subagent tool)>

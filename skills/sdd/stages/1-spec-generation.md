@@ -72,7 +72,68 @@ sections the feature touches.
 |------|--------|------------|
 | Small | One component, obvious behavior, under a day | Short spec: Problem, 1–2 stories, FRs, acceptance criteria |
 | Medium | Several components, some design choices | The full template |
-| Large | Several independent subsystems | **Split** into one feature per subsystem, each with its own `/sdd` cycle. Agree the order with the user. |
+| Large | Several independent subsystems, or a whole product from a problem statement | **Write a roadmap first** (below), then one `/sdd` cycle per feature on it |
+
+### Roadmap (large work, once)
+
+When the request is bigger than one feature, don't write one giant spec. Write
+`docs/sdd/roadmap.md` from `templates/roadmap.md`:
+
+1. Split the work into features that each deliver something a user can see or use and can be
+   built, tested and shipped on its own. Name each in kebab-case; that name becomes its folder.
+2. Order them by priority and group them under `## Release: <name>` headings. The first release
+   is the **MVP**: the smallest set of features that solves the core problem end to end. Put
+   everything else in later releases.
+3. Mark real ordering constraints with `(after: other-feature)`. Keep them few; most features
+   should only depend on the MVP.
+4. Show the user the releases and features in order and ask them to approve it, the same way as
+   a spec: `Status: approved` plus `Approved-Hash:` (Roadmap-Hash from `--stamp`). Only the user
+   approves. `assess` holds new roadmap features until then, and again after any edit.
+
+On a new project, record the architecture decisions (below) before the first feature's spec.
+
+Then run Stage 1 for the first feature. When a feature is done, `assess` moves to the next one
+on the roadmap by itself and tells you when a whole release is complete. The roadmap is the
+user's: changing priorities, adding a feature or moving one between releases is an edit they
+re-approve.
+
+### Architecture decisions (ADRs)
+
+A decision that is expensive to reverse, or that every later feature inherits, is recorded as an
+ADR in `docs/sdd/adr/<NNNN>-<title>.md` from `templates/adr.md`, and the user accepts it. A chat
+message is not a record: the next session, and the next feature, read the ADR.
+
+**When to write one:**
+- **New project, before the first spec** (after the roadmap, if there is one). Cover what applies:
+  language and runtime, framework, data store, hosting and deployment, identity and access,
+  integration style (sync API, events, batch), multi-tenancy and data residency, and
+  observability. Skip what doesn't apply; don't invent decisions to fill the list.
+- **Any feature** whose picked approach (step 4) adds a new data store, framework, external
+  service, protocol or cross-cutting pattern, or reverses an earlier ADR.
+- **Existing code:** the decisions already in the code are facts, mapped into `project.md`. If
+  the repository already keeps ADRs elsewhere (`docs/adr/`, `doc/decisions/`), link them from
+  `project.md` and treat accepted ones as Hard rules. New decisions go in `docs/sdd/adr/`.
+
+**How:**
+1. Ground the drivers first: the NFRs and constraints (load, latency, availability, compliance,
+   data residency, budget), and the organisation's facts (what the team knows, what ops can run,
+   approved vendors and licences). Ask the user for the ones you can't find; one question each.
+2. Give at least two real options per decision, each judged against the same drivers, with your
+   recommendation and its reason. Prefer boring, well-supported technology the team already
+   runs, unless a driver rules it out.
+3. Put the decisions in one message: per ADR, the drivers, options, pick and consequences. The
+   user accepts, changes or rejects each one. For each accepted ADR set `Status: accepted` and
+   copy its `ADR-<NNNN>-Hash` from `--stamp` into `Approved-Hash:`. Only the user accepts.
+4. Cite them in the spec's Constraints: `Stack: Python 3.12, FastAPI, PostgreSQL 16 (ADR-0001,
+   ADR-0002)`. `assess` holds the feature at `spec / adr_pending` until every cited ADR is
+   accepted, and again whenever an accepted one is edited.
+
+An accepted ADR is not edited to change its mind. Write a new ADR with `Supersedes: ADR-<old>`,
+set the old one's `Status: superseded by ADR-<new>` (the status line is not hashed), and update
+the specs that cite the old one; those are spec changes the user re-approves.
+
+**Prototype profile:** the `Stack:` and `Architecture:` lines are enough; write ADRs when the
+prototype graduates.
 
 ## 3. Clarify
 
@@ -89,6 +150,9 @@ sections the feature touches.
 Put 2–3 genuinely different approaches in a message of their own: a one-line summary, the
 trade-offs, and your recommendation with its reason. Get a pick before writing the spec. Skip
 this step only if there is a single reasonable approach, and say so.
+If the pick adds a hard-to-reverse choice (a new data store, framework, external service,
+protocol or cross-cutting pattern), write it up as an ADR for the user to accept (see
+"Architecture decisions" above) and cite it in the spec.
 
 ## 5. Write the spec
 
@@ -99,10 +163,13 @@ this step only if there is a single reasonable approach, and say so.
   stated constraint.
 - **New project:** the approach picked in step 4, including its stack, *is* a stated constraint.
   Record it under Constraints as `Stack: <language, framework, storage, test runner>` and
-  `Architecture: <one line>`. Stage 2 takes the stack from here, so it survives a new session.
+  `Architecture: <one line>`, each citing the accepted ADRs behind it (`ADR-0001`). Stage 2
+  takes the stack from here, so it survives a new session.
 - **Requirements must be testable.** Write `FR-###: The system MUST …`. Wording like "fast",
   "user-friendly" or "robust" must turn into a number or an observable behavior.
-- **Each user story is independently valuable and demonstrable.** Order them by priority; P1 is the MVP.
+- **Each user story is independently valuable and demonstrable.** Order them by priority; P1 is the
+  MVP. If the user wants to ship the P1 stories before the rest, say so in the spec: Stage 2 puts
+  a release cut-line after them.
 - **Write acceptance criteria as Given/When/Then.** Every FR maps to at least one criterion.
 - **Non-goals must be explicit.** Most scope creep comes from silent non-goals.
 - **Existing code: fill in `## Impact`.** List what the change touches, who depends on it, what
