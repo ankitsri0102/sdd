@@ -369,6 +369,8 @@ class Guardrails(FlowBase):
         self.logged_plan()
         self.assertEqual(self.decision("Write", file_path=str(self.tmp / ".sdd/approvals.jsonl"), content="{}"),
                          "deny")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / ".sdd/demo/T001/loop.json"), content="{}"),
+                         "deny")
         self.assertEqual(self.decision("Bash", command="echo '{}' >> .sdd/approvals.jsonl"), "deny")
         self.assertEqual(self.decision("Bash", command="cat .sdd/demo/T001/tests.log 2>/dev/null"), "allow")
         # Reading evidence is fine even when another part of the command writes or runs Python
@@ -384,7 +386,9 @@ class Guardrails(FlowBase):
                     "mv /tmp/fake .sdd/demo/T001/red.log",
                     "rm .sdd/demo/T001/red.json",
                     "sed -i '' 's/1/0/' .sdd/demo/T001/evidence.json",
-                    "python3 -c \"open('.sdd/demo/T001/red.json','w').write('{}')\""):
+                    "python3 -c \"open('.sdd/demo/T001/red.json','w').write('{}')\"",
+                    "rm .sdd/demo/T001/loop.json",  # resetting the loop budget
+                    "echo '{}' > .sdd/demo/T001/lane.json"):
             self.assertEqual(self.decision("Bash", command=cmd), "deny", cmd)
 
     # pretool: code
@@ -527,6 +531,255 @@ class Guardrails(FlowBase):
         self.assertIn("red: none", (self.feat / "progress.md").read_text())
 
 
+PAR_MD = """# Tasks: demo
+Spec: spec.md
+Spec-Hash: {spec_hash}
+Mode: {mode}
+
+## Global Constraints
+- stdlib only
+
+## Phase 1: Setup
+- [ ] **T001: setup**
+  - **Check:** `true` exits 0
+  - **Done when:** `true` exits 0
+
+## Phase 2: US1
+- [ ] **T002: [P] module a**
+  - **Files:** Create `a.py` · Test `tests/test_a.py`
+  - **Done when:** `python3 -c "import a"` exits 0
+- [ ] **T003: [P] module b**
+  - **Files:** Create `b.py` · Test `tests/test_b.py`
+  - **Done when:** `python3 -c "import b"` exits 0
+- [ ] **T004: [P] extend a**
+  - **Files:** Modify `a.py` · Test `tests/test_a2.py`
+  - **Done when:** `true` exits 0
+- [ ] **T005: wire up**
+  - **Files:** Create `main.py`
+  - **Interfaces:** Consumes `a.f` (T002) · Consumes `b.g` (T003)
+
+## Fixes
+"""
+
+
+def load_assess_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sdd_assess_t", ASSESS)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class LoopBudget(FlowBase):
+    """Fix loops are bounded by the scripts: 3 per tier, one model escalation, then the user decides."""
+
+    def task(self, *a, check=False):
+        return self.run_py(TASK, *a, check=check)
+
+    def test_failed_runs_are_capped_then_escalate_once_then_stop(self):
+        self.approved_plan(mode="subagent")
+        self.task("start", "demo", "T001", check=True)
+        for n in (1, 2, 3):
+            r = self.task("done", "demo", "T001", "--test", "false")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("failed run %d of 3" % n, r.stdout)
+        r = self.task("done", "demo", "T001", "--test", "true")  # even a passing run: stop first
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("loop budget", r.stderr)
+        s = self.assertStage("implement", "in_progress")
+        self.assertTrue(any("escalate" in w for w in s["warnings"]), s["warnings"])
+
+        self.task("escalate", "demo", "T001", "--model", "opus", "--reason", "same failure 3x", check=True)
+        self.assertEqual(self.task("escalate", "demo", "T001", "--model", "x", "--reason", "y").returncode, 1)
+        for n in (4, 5, 6):
+            self.assertIn("failed run %d of 6" % n, self.task("done", "demo", "T001", "--test", "false").stdout)
+        self.assertEqual(self.task("done", "demo", "T001", "--test", "true").returncode, 3)
+        s = self.assertStage("implement", "stuck")
+        self.assertIn("T001", s["gate"])
+
+        self.task("unblock", "demo", "T001", "--reason", "user: the plan's interface was wrong, fixed", check=True)
+        self.assertStage("implement", "in_progress")
+        self.task("done", "demo", "T001", "--test", "true", check=True)
+        ledger = (self.feat / "progress.md").read_text()
+        self.assertIn("Ruling: T001 escalated to opus after 3 failed runs", ledger)
+        self.assertIn("Ruling: T001 loop budget extended by the user", ledger)
+        self.assertRegex(ledger, r"Task T001: complete \(.*failed runs: 6")
+
+    def test_escalation_needs_a_spent_budget(self):
+        self.approved_plan(mode="subagent")
+        self.task("start", "demo", "T001", check=True)
+        r = self.task("escalate", "demo", "T001", "--model", "opus", "--reason", "impatient")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not spent", r.stderr)
+
+    def test_inline_mode_has_no_model_to_escalate(self):
+        self.approved_plan(mode="inline")
+        self.task("start", "demo", "T001", check=True)
+        for _ in range(3):
+            self.task("done", "demo", "T001", "--test", "false")
+        r = self.task("escalate", "demo", "T001", "--model", "opus", "--reason", "x")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("inline", r.stderr)
+        s = self.assertStage("implement", "stuck")  # nothing left but the user
+        self.assertIn("T001", s["gate"])
+
+    def test_review_fix_rounds_are_capped(self):
+        self.approved_plan(mode="subagent")
+        self.task("start", "demo", "T001", check=True)
+        for n in (1, 2, 3):
+            r = self.task("fix", "demo", "T001", "--finding", "Important: missing edge case %d" % n, check=True)
+            self.assertIn("review round %d of 3" % n, r.stdout)
+        self.assertEqual(self.task("fix", "demo", "T001", "--finding", "again").returncode, 3)
+        self.task("escalate", "demo", "T001", "--model", "opus", "--reason", "reviewer keeps finding gaps", check=True)
+        self.assertIn("review round 4 of 6", self.task("fix", "demo", "T001", "--finding", "x", check=True).stdout)
+
+    def test_unblock_asks_the_user(self):
+        self.approved_plan()
+        out = subprocess.run([sys.executable, str(HOOK), "pretool"], cwd=self.tmp, capture_output=True, text=True,
+                             input=json.dumps({"cwd": str(self.tmp), "tool_name": "Bash", "tool_input": {
+                                 "command": "python3 sk/scripts/sdd-task.py unblock demo T001 --reason ok"}})).stdout
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+
+class ParallelLanes(FlowBase):
+    """[P] tasks: conflict checks, lanes, worktrees per task, merge-back, done on the merged result."""
+
+    def task(self, *a, check=True, cwd=None):
+        r = subprocess.run([sys.executable, str(TASK), *a], cwd=cwd or self.tmp, capture_output=True, text=True)
+        if check and r.returncode != 0:
+            self.fail("sdd-task.py %s failed:\n%s%s" % (a, r.stdout, r.stderr))
+        return r
+
+    def hook_decision(self, cwd, tool, **tool_input):
+        out = subprocess.run([sys.executable, str(HOOK), "pretool"], cwd=cwd, capture_output=True, text=True,
+                             input=json.dumps({"cwd": str(cwd), "session_id": "s1", "tool_name": tool,
+                                               "tool_input": tool_input}))
+        self.assertNotIn("internal error", out.stderr)
+        return json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"] if out.stdout.strip() else "allow"
+
+    def phase_two(self):
+        self.approved_plan(tasks_md=PAR_MD)
+        self.task("start", "demo", "T001")
+        self.task("done", "demo", "T001", "--test", "true")
+        self.commit("T001 done")
+
+    def lane_work(self, lane, name, src):
+        """What a lane implementer does: failing test, RED record, code, commit, in its own worktree."""
+        lane = Path(lane)
+        (lane / "tests").mkdir(exist_ok=True)
+        (lane / "tests" / ("test_%s.py" % name)).write_text("import %s\n" % name)
+        self.task("red", "demo", {"a": "T002", "b": "T003"}[name], "--test",
+                  "python3 -c 'import %s'" % name, cwd=lane)
+        (lane / ("%s.py" % name)).write_text(src)
+        subprocess.run(["git", "add", "-A"], cwd=lane, check=True)
+        subprocess.run(["git", "commit", "-qm", "feat: %s" % name], cwd=lane, check=True)
+
+    def test_plan_conflicts_are_reported(self):
+        A = load_assess_module()
+        plan = A.parallel_plan(PAR_MD.format(spec_hash="x", mode="subagent"))
+        self.assertTrue(any("T002" in c and "T004" in c and "a.py" in c for c in plan["conflicts"]), plan)
+        steps = A.parallel_plan(PAR_MD.format(spec_hash="x", mode="subagent"), done={"T001"})["steps"]
+        self.assertEqual(steps, [{"parallel": ["T002", "T003"]}, {"run": "T004"}, {"run": "T005"}])
+        consumes = PAR_MD.replace("Test `tests/test_b.py`", "Test `tests/test_b.py`\n  - **Interfaces:** "
+                                  "Consumes `a.f` (T002)")
+        plan = A.parallel_plan(consumes.format(spec_hash="x", mode="subagent"), done={"T001"})
+        self.assertEqual(plan["steps"][0], {"run": "T002"})
+        self.assertTrue(any("T003" in c and "consumes" in c for c in plan["conflicts"]), plan)
+        nofiles = PAR_MD.replace("  - **Files:** Create `b.py` · Test `tests/test_b.py`\n", "")
+        self.assertTrue(any("T003" in c and "Files" in c
+                            for c in A.parallel_plan(nofiles.format(spec_hash="x", mode="s"))["conflicts"]))
+
+        self.approved_plan(mode="subagent", tasks_md=PAR_MD)
+        s = self.state()
+        self.assertTrue(any("a.py" in w and "[P]" in w for w in s["warnings"]), s["warnings"])
+        out = json.loads(self.task("lanes", "demo").stdout)
+        self.assertEqual(out["steps"], [{"run": "T001"}])
+
+    def test_fork_refuses_unsafe_batches(self):
+        self.approved_plan(tasks_md=PAR_MD)
+        r = self.task("fork", "demo", "T002", "T003", check=False)  # T001 (phase 1) is still open
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("T001", r.stderr)
+        self.task("start", "demo", "T001")
+        self.task("done", "demo", "T001", "--test", "true")
+        r = self.task("fork", "demo", "T002", "T003", check=False)  # tasks.md and progress.md uncommitted
+        self.assertIn("commit", r.stderr)
+        self.commit("T001 done")
+        r = self.task("fork", "demo", "T002", "T004", check=False)  # both touch a.py
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("T004", r.stderr)
+        self.assertEqual(self.task("fork", "demo", "T002", check=False).returncode, 2)  # a lane of one
+
+    def test_fork_lanes_join_then_done_on_the_merged_result(self):
+        self.phase_two()
+        self.say_hello_to_hooks()
+        out = json.loads(self.task("fork", "demo", "T002", "T003").stdout)
+        lanes = {l["task"]: Path(l["path"]) for l in out["lanes"]}
+        self.assertEqual(sorted(lanes), ["T002", "T003"])
+        for t, p in lanes.items():
+            self.assertTrue((p / "docs/sdd/demo/tasks.md").exists())
+            brief = (self.tmp / ".sdd/demo" / t / "brief.md").read_text()
+            self.assertIn(str(p), brief)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.tmp, capture_output=True,
+                                        text=True).stdout, "")  # .worktrees/ stays out of git status
+        a, b = lanes["T002"], lanes["T003"]
+
+        # guards inside a lane
+        self.assertEqual(self.hook_decision(a, "Write", file_path=str(a / "a.py"), content="x"), "deny")  # no RED
+        self.assertEqual(self.hook_decision(a, "Write", file_path=str(a / "tests/test_a.py"), content="x"), "allow")
+        self.lane_work(a, "a", "def f():\n    return 1\n")
+        self.assertTrue((self.tmp / ".sdd/demo/T002/red.json").exists())  # evidence lands in the home checkout
+        self.assertEqual(self.hook_decision(a, "Write", file_path=str(a / "a.py"), content="x"), "allow")
+        self.assertEqual(self.hook_decision(a, "Write", file_path=str(a / "b.py"), content="x"), "deny")
+        self.assertEqual(self.hook_decision(a, "Edit", file_path=str(a / "docs/sdd/demo/progress.md"),
+                                            old_string="x", new_string="y"), "deny")
+        self.lane_work(b, "b", "def g():\n    return 2\n")
+
+        r = self.task("done", "demo", "T002", "--test", "true", check=False, cwd=a)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("orchestrator", r.stderr)
+        r = self.task("done", "demo", "T002", "--test", "true", check=False)
+        self.assertIn("join", r.stderr)  # not merged yet
+
+        diff = json.loads(self.task("review", "demo", "--task", "T003").stdout)["diff_file"]
+        text = (self.tmp / diff).read_text()
+        self.assertIn("b.py", text)
+        self.assertNotIn("a.py", text)  # only this lane's commits
+
+        self.task("join", "demo")
+        self.assertTrue((self.tmp / "a.py").exists() and (self.tmp / "b.py").exists())
+        self.assertFalse(a.exists() or b.exists())  # worktrees removed, branches deleted
+        self.assertNotIn("sdd-lane", subprocess.run(["git", "branch"], cwd=self.tmp, capture_output=True,
+                                                    text=True).stdout)
+        self.task("done", "demo", "T002", "--test", "python3 -c 'import a'")
+        self.task("done", "demo", "T003", "--test", "python3 -c 'import b'")
+        ledger = (self.feat / "progress.md").read_text()
+        self.assertRegex(ledger, r"Task T002: complete \(commits \w+\.\.\w+ \(lane sdd-lane/demo-T002\)")
+
+    def test_join_stops_on_a_conflict_and_keeps_the_lane(self):
+        self.phase_two()
+        out = json.loads(self.task("fork", "demo", "T002", "T003").stdout)
+        lanes = {l["task"]: Path(l["path"]) for l in out["lanes"]}
+        for t, p in lanes.items():  # both lanes break the plan and edit the same file
+            (p / "shared.txt").write_text(t + "\n")
+            subprocess.run(["git", "add", "-A"], cwd=p, check=True)
+            subprocess.run(["git", "commit", "-qm", t], cwd=p, check=True)
+        r = self.task("join", "demo", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("shared.txt", r.stderr)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.tmp, capture_output=True,
+                                        text=True).stdout, "")  # merge aborted, tree clean
+        self.assertFalse(lanes["T002"].exists())  # the first lane merged
+        self.assertTrue(lanes["T003"].exists())   # the conflicting one is kept
+        s = self.state()
+        self.assertTrue(any("T003" in w and "join" in w for w in s["warnings"]), s["warnings"])
+
+    def say_hello_to_hooks(self):
+        """Turn on approval enforcement (the hook creates the log with baseline entries)."""
+        subprocess.run([sys.executable, str(HOOK), "prompt"], cwd=self.tmp, capture_output=True, text=True,
+                       input=json.dumps({"cwd": str(self.tmp), "session_id": "s1", "prompt": "hi"}))
+
+
 class Greenfield(unittest.TestCase):
     """A brand-new project: no repo at first, then a repo with no commits."""
 
@@ -594,6 +847,7 @@ class EvalFixtures(unittest.TestCase):
         "implement-untested": ("implement", "in_progress", ["T002", "T003"]),
         "implement-last-task": ("implement", "in_progress", ["T003"]),
         "implement-spec-conflict": ("implement", "in_progress", ["T002", "T003"]),
+        "implement-stuck": ("implement", "stuck", None),
         "finish-pending": ("done", "finish_pending", None),
         "revision-requested": ("spec", "revision_requested", None),
     }

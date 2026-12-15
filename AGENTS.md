@@ -25,6 +25,7 @@ When the user asks to "run sdd" or types `/sdd …`:
 | "Dispatch a fresh subagent with `prompts/X.md`" | Do a separate pass. Re-read only the inputs the prompt lists and adopt its role strictly. Record `self (no subagent tool)` in the artifact. |
 | "Most capable model / cheaper model" | Ignore it if your agent can't select models. |
 | "Native worktree tool" | Use `git worktree add` or `git switch -c`. |
+| "Dispatch the lane implementers in one message" (parallel lanes) | No parallel agents: skip `fork` and run each step from `sdd-task.py lanes` one at a time. |
 
 ## Non-negotiables (same for every agent)
 
@@ -36,6 +37,8 @@ When the user asks to "run sdd" or types `/sdd …`:
 - No claims of done, passing, or fixed without fresh command output.
 - Only `sdd-task.py done` checks a task box.
 - Record each failing test with `sdd-task.py red` before writing production code.
+- Respect the loop budget: `done` and `fix` refuse after 3 failures (one escalation allowed);
+  then stop and ask the user.
 
 ## Guardrail hooks
 

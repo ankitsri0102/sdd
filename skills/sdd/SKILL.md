@@ -103,14 +103,18 @@ project" notes in the stages.
   approval must be in the user's own chat message: the hook logs it to `.sdd/approvals.jsonl`,
   and the script rejects a stamp with no matching entry (`approval_unlogged`).
 - **Plan approval and mode.** The user approves the audited plan and picks `Mode: subagent`
-  (a fresh agent per task plus a reviewer; best quality) or `Mode: inline` (cheaper; one
-  review at the end). Recommend one and give your reason.
+  (a fresh agent per task plus a reviewer; best quality; `[P]` batches run in parallel
+  worktrees) or `Mode: inline` (cheaper; one review at the end). Recommend one and give your
+  reason.
+- **Loop budget.** A task gets 3 failed runs or review rounds, then one model escalation, then
+  `implement / stuck`: the user decides. The scripts count; you don't negotiate.
 - **Integration.** Merge, PR, keep or discard. See `disciplines/finishing-the-branch.md`.
   Discard requires the user to type the word `discard`.
 
 **Hooks.** As a plugin, SDD also installs Claude Code hooks (`hooks/hooks.json`, script
 `scripts/sdd-hook.py`). They block skipped steps: spec edits during implementation, hand-ticked
-boxes, code before a RED run or outside Stage 3. They ask before destructive commands, and they
+boxes, code before a RED run or outside Stage 3, and lanes straying outside their task's files.
+They ask before destructive commands and before extending a loop budget, and they
 make you update the handoff before ending a turn. A denial names the step to take; take it.
 Never work around a hook.
 

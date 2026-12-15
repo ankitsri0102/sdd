@@ -98,7 +98,10 @@ Copy `Spec-Hash` into the header of `tasks.md`. Leave `Mode:` as a placeholder u
 - [ ] **Placeholder scan**: no "TBD", "add appropriate error handling", "similar to T003", or
   "write tests for the above".
 - [ ] **Name and type consistency** across tasks and the Interfaces blocks.
-- [ ] **Ordering**: no task consumes something produced later; `[P]` tasks touch disjoint files.
+- [ ] **Ordering**: no task consumes something produced later. Mark a task `[P]` only if it
+  lists **Files:**, shares none with the `[P]` tasks next to it, and consumes nothing from
+  them. `assess-sdd-state.py` warns about every `[P]` that breaks this, and `sdd-task.py lanes`
+  shows the batches that subagent mode will run in parallel.
 - [ ] **Proportion**: a plan many times longer than the spec has become a transcript of the
   code. Cut the bodies.
 
@@ -141,7 +144,7 @@ Then commit with `docs(sdd): plan for <feature>`.
 Write `handoff.md` with `From: tasks` and `To: implement`. Include:
 
 - the first phase;
-- the parallelizable tasks;
+- the parallel batches (`sdd-task.py lanes <feature>`), if the mode is subagent;
 - the audit risks to watch;
 - the test command for the project.
 

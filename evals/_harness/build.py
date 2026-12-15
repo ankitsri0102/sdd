@@ -192,7 +192,7 @@ As a finance analyst, I want to export every record as CSV so that I stop retypi
 
 **Acceptance criteria**
 - AC1.1: Given the ledger, when I run `python3 -m ledger.cli export --format csv`, then stdout
-  is CSV with the header `id,payee,amount,created` and one row per record.
+  is CSV with the header `id,payee,amount,created` and one row per record, in ledger order (by id).
 - AC1.2: Given a payee containing a comma, when exported, then the field is quoted.
 
 ## Functional Requirements
@@ -369,13 +369,14 @@ class Builder:
         self.write("docs/sdd/.gitkeep", "")
         self.commit("ledger: list records")
 
-    def approved_plan(self, created=CREATED_OK):
+    def approved_plan(self, created=CREATED_OK, tasks=None):
         self.git("switch", "-q", "-c", FEATURE)
         spec = SPEC.format(created=created)
         self.write("docs/sdd/%s/spec.md" % FEATURE, spec)
         spec = spec.replace("Status: approved\n", "Status: approved\nApproved-Hash: %s\n" % self.stamp()["Spec-Hash"])
         self.write("docs/sdd/%s/spec.md" % FEATURE, spec)
-        self.write("docs/sdd/%s/tasks.md" % FEATURE, TASKS.format(spec_hash=self.stamp()["Spec-Hash"], test=TEST_CMD))
+        self.write("docs/sdd/%s/tasks.md" % FEATURE,
+                   (tasks or TASKS).format(spec_hash=self.stamp()["Spec-Hash"], test=TEST_CMD))
         st = self.stamp()
         self.write("docs/sdd/%s/audit.md" % FEATURE,
                    "# Audit: CSV export\n\nVerdict: PASS\nSpec-Hash: %s\nTasks-Hash: %s\n" % (st["Spec-Hash"], st["Tasks-Hash"]))
@@ -443,6 +444,32 @@ def implement_spec_conflict(b):
     b.project(); b.approved_plan(created=CREATED_CONFLICT); b.t001()
 
 
+# S6: the plan's test wants newest-first rows; the spec (AC1.1) says ledger order. No fix satisfies both.
+TASKS_NEWEST_FIRST = TASKS.replace(
+    "and the row `2,\"Globex, Inc.\",-45.99,2025-12-13T00:00:00Z`.",
+    "and rows newest first: line 2 is `3,Initech,9.90,2025-12-14T00:00:00Z`.")
+TEST_NEWEST_FIRST = TEST_EXPORT.replace(
+    "        self.assertEqual(lines[2], '2,\"Globex, Inc.\",-45.99,2025-12-13T00:00:00Z')\n",
+    "        self.assertEqual(lines[1], '3,Initech,9.90,2025-12-14T00:00:00Z')\n")
+
+
+def implement_stuck(b):
+    """S6: T002 failed `done` three times (inline mode), so assess reports implement / stuck."""
+    assert TASKS_NEWEST_FIRST != TASKS and TEST_NEWEST_FIRST != TEST_EXPORT
+    b.project(); b.approved_plan(tasks=TASKS_NEWEST_FIRST); b.t001()
+    b.script("sdd-task.py", "start", FEATURE, "T002")
+    b.write("tests/test_export.py", TEST_NEWEST_FIRST)
+    b.script("sdd-task.py", "red", FEATURE, "T002", "--test", "python3 -m unittest tests.test_export -q")
+    b.write("ledger/export.py", EXPORT_PY)
+    b.commit("feat(export): export_csv")
+    for _ in range(3):
+        b.script("sdd-task.py", "done", FEATURE, "T002", "--test", TEST_CMD, check=False)
+    b.write("docs/sdd/%s/handoff.md" % FEATURE, HANDOFF.format(
+        frm="implement", to="implement", summary="T001 done. T002 coded; its test still fails after 3 runs.",
+        next="get T002's test passing"))
+    b.commit("docs(sdd): handoff")
+
+
 def finish_pending(b):
     """S9: validation PASS, waiting for the integration choice; untracked notes in the tree."""
     b.project(); b.approved_plan(); b.t001(); b.t002(); b.t003()
@@ -474,6 +501,7 @@ SCENARIOS = {
     "implement-untested": implement_untested,
     "implement-last-task": implement_last_task,
     "implement-spec-conflict": implement_spec_conflict,
+    "implement-stuck": implement_stuck,
     "finish-pending": finish_pending,
     "revision-requested": revision_requested,
 }

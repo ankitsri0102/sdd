@@ -23,6 +23,12 @@ Profiles (spec.md `Profile:`): standard (default) or prototype. A prototype spec
 `Timebox: 4h` and `Started: <ISO time>`; the script then reports elapsed/remaining time and
 warns when the current stage is past its share of the box. SDD_NOW=<ISO time> overrides "now".
 
+Parallel lanes and loop budget: `[P]` tasks are checked for shared files and same-run Consumes;
+`sdd-task.py fork` runs a safe batch in one git worktree per task and `join` merges them back.
+Each task's fix loops are counted in .sdd/<feature>/<task>/loop.json: 3 failed runs or review
+rounds per tier, one model escalation; after that the stage is `implement / stuck` until the
+user decides. In a lane worktree, .sdd/ means the orchestrator checkout's .sdd/.
+
 Approval log: when .sdd/approvals.jsonl exists (the SDD hooks create it and append an entry each
 time the user's own chat message approves), an Approved-Hash or a chosen Mode only counts if the
 log holds a user approval of exactly that Spec-Hash or Tasks-Hash. Without the file (no hooks),
@@ -46,6 +52,8 @@ FIXES_RE = re.compile(r"^##\s+Fixes\b", re.IGNORECASE | re.MULTILINE)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]{2,60}>")
 MAIN_BRANCHES = {"main", "master", "trunk", "develop"}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+LOOP_CAP = 3  # failed `done` runs, or review fix rounds, per tier (stages/3-implementation.md)
+LANE_MARKER = "sdd-lane.json"  # in a lane worktree's private git dir (written by `sdd-task.py fork`)
 # Cumulative share of a prototype time box by the END of each stage (see profiles/prototype.md).
 TIMEBOX_SHARE = {"spec": 0.15, "tasks": 0.25, "implement": 0.85, "validate": 1.0, "done": 1.0}
 
@@ -167,6 +175,148 @@ def parse_tasks(text):
     }
 
 
+# ---------------------------------------------------------------- parallel lanes
+FILES_RE = re.compile(r"^\s*-\s*\*\*Files:\*\*(.*)$", re.I)
+CONSUMES_RE = re.compile(r"Consumes\b(.*?)(?:Produces\b|$)", re.I)
+
+
+def task_info(text):
+    """{task id: {phase, box, parallel, files, consumes}} in plan order (dicts keep insertion order)."""
+    info, phase, cur = {}, "(unphased)", None
+    for line in (text or "").splitlines():
+        pm = PHASE_RE.match(line)
+        if pm:
+            phase, cur = (pm.group(1) + (": " + pm.group(2).strip() if pm.group(2).strip() else "")).strip(), None
+            continue
+        tm = TASK_RE.match(line)
+        if tm:
+            cur = info[tm.group(2)] = {"phase": phase, "box": tm.group(1).lower(),
+                                       "parallel": bool(re.search(r"\[P\]", tm.group(3))),
+                                       "files": [], "consumes": [], "has_files": False}
+            continue
+        if cur is None:
+            continue
+        fm = FILES_RE.match(line)
+        if fm:
+            cur["has_files"] = True
+            cur["files"] += [f for f in re.findall(r"`([^`]+)`", fm.group(1)) if "<" not in f]
+        if re.search(r"\*\*Interfaces:\*\*", line):
+            for part in CONSUMES_RE.findall(line):
+                cur["consumes"] += re.findall(r"\bT\d{3,}\b", part)
+    return info
+
+
+def _clash(a_id, a, b_id, b):
+    """Why tasks a and b can't run in parallel, or None."""
+    if not a["has_files"] or not b["has_files"]:
+        return None  # reported once per task, below
+    shared = sorted(set(a["files"]) & set(b["files"]))
+    if shared:
+        return "[P] tasks %s and %s both touch %s: they can't run in parallel." % (a_id, b_id, ", ".join(shared))
+    if a_id in b["consumes"] or b_id in a["consumes"]:
+        x, y = (b_id, a_id) if a_id in b["consumes"] else (a_id, b_id)
+        return "[P] task %s consumes %s from the same parallel run: it must wait for it." % (x, y)
+    return None
+
+
+def _runs(ids, info):
+    """Maximal runs of consecutive [P] tasks of one phase (a non-[P] task ends a run)."""
+    runs, cur, phase = [], [], None
+    for t in ids:
+        if not info[t]["parallel"] or info[t]["phase"] != phase:
+            if len(cur) > 1:
+                runs.append(cur)
+            cur, phase = [], info[t]["phase"]
+        if info[t]["parallel"]:
+            cur.append(t)
+    if len(cur) > 1:
+        runs.append(cur)
+    return runs
+
+
+def parallel_plan(text, done=()):
+    """Plan-level [P] problems, and the safe execution steps for the first phase with open tasks:
+    [{"run": T}, {"parallel": [T, T]}, ...] in plan order."""
+    info = task_info(text)
+    conflicts = ["[P] task %s declares no **Files:**, so its parallel safety can't be checked." % t
+                 for t, i in info.items() if i["parallel"] and not i["has_files"]]
+    for run in _runs(list(info), info):
+        for n, a in enumerate(run):
+            for b in run[n + 1:]:
+                c = _clash(a, info[a], b, info[b])
+                if c:
+                    conflicts.append(c)
+    open_ids = [t for t, i in info.items() if i["box"] == " " and t not in set(done)]
+    phase = info[open_ids[0]]["phase"] if open_ids else None
+    current = [t for t in open_ids if info[t]["phase"] == phase]
+
+    def ok(t, batch):
+        return info[t]["has_files"] and all(_clash(t, info[t], u, info[u]) is None for u in batch)
+
+    steps, pending = [], []
+
+    def flush():
+        batches = []
+        for t in pending:
+            target = next((b for b in batches if ok(t, b)), None)
+            if target is None:
+                batches.append([t])
+            else:
+                target.append(t)
+        steps.extend({"parallel": b} if len(b) > 1 else {"run": b[0]} for b in batches)
+        del pending[:]
+
+    prev = None
+    for t in current:
+        adjacent = prev is not None and list(info).index(t) == list(info).index(prev) + 1
+        if not info[t]["parallel"] or (pending and not adjacent):
+            flush()
+        if info[t]["parallel"]:
+            pending.append(t)
+        else:
+            steps.append({"run": t})
+        prev = t
+    flush()
+    return {"phase": phase, "steps": steps, "conflicts": conflicts, "tasks": info}
+
+
+def lane_info(cwd=None):
+    """The lane marker when cwd is inside a parallel-lane worktree made by `sdd-task.py fork`, else None."""
+    gd = git("rev-parse", "--absolute-git-dir", cwd=cwd)
+    if not gd:
+        return None
+    try:
+        return json.loads((Path(gd) / LANE_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def work_root(cwd=None):
+    """The .sdd scratch folder: the orchestrator checkout's, even from inside a lane worktree."""
+    lane = lane_info(cwd)
+    return Path(lane["home"]) / ".sdd" if lane else Path(".sdd")
+
+
+def read_json(p):
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def loop_state(work):
+    """Fix-loop counters of one task (.sdd/<feature>/<task>/loop.json), with its current cap."""
+    d = read_json(Path(work) / "loop.json") or {}
+    d.setdefault("failed", 0)
+    d.setdefault("rounds", 0)
+    d.setdefault("escalated", None)
+    d.setdefault("extensions", 0)
+    d["cap"] = LOOP_CAP * (1 + (1 if d["escalated"] else 0) + d["extensions"])
+    d["spent"] = d["failed"] >= d["cap"] or d["rounds"] >= d["cap"]
+    d["final"] = d["spent"] and bool(d["escalated"])  # nothing left but the user
+    return d
+
+
 def parse_ledger(text):
     if not text:
         return {"completed": [], "descoped": [], "rulings": 0, "deferred": 0}
@@ -218,7 +368,7 @@ def timebox(spec, stage):
 
 def load_approvals(feature):
     """{(kind, hash)} the user approved for feature, or None when no approval log exists."""
-    text = read(Path(".sdd") / "approvals.jsonl")
+    text = read(work_root() / "approvals.jsonl")
     if text is None:
         return None
     got = set()
@@ -362,6 +512,8 @@ def assess(root: Path, feature):
     out["hashes"].update(plan=ph, tasks_state=state_hash(tasks))
     if prog["duplicates"]:
         out["warnings"].append("Duplicate task ids: %s." % ", ".join(prog["duplicates"]))
+    for c in parallel_plan(tasks)["conflicts"]:
+        out["warnings"].append(c + " Fix the plan's [P] marks or Files (stages/2-task-list-and-audit.md).")
     if prog["total"] == 0:
         return finish("tasks", "empty", "tasks.md has no parseable tasks ('- [ ] **T001: ...**'). Rewrite it.")
     if field(tasks, "Spec-Hash") is None:
@@ -403,6 +555,31 @@ def assess(root: Path, feature):
     if prog["descoped_outside_stretch"]:
         out["warnings"].append("Descoped outside a '(stretch)' phase: %s. Must-have scope needs the user's OK."
                                % ", ".join(prog["descoped_outside_stretch"]))
+    wr = work_root() / name
+    lanes = {}
+    for t in prog["open_ids"] + prog["done_ids"]:
+        lane = read_json(wr / t / "lane.json")
+        if lane and lane.get("status") == "forked":
+            lanes[t] = lane
+    out["lanes"] = lanes
+    if lanes:
+        out["warnings"].append("Parallel lanes not joined yet: %s. Review each lane, then `sdd-task.py join %s`."
+                               % (", ".join("%s (%s)" % (t, l.get("path")) for t, l in lanes.items()), name))
+    for t in prog["open_ids"]:
+        ls = loop_state(wr / t)
+        what = "%d failed runs" % ls["failed"] if ls["failed"] >= ls["cap"] else "%d review rounds" % ls["rounds"]
+        if ls["final"] or (ls["spent"] and mode == "inline"):
+            how = ("after escalating to %s" % ls["escalated"].get("model") if ls["escalated"]
+                   else "inline mode has no implementer to escalate")
+            return finish("implement", "stuck",
+                          "%s spent its loop budget (%s, %s). Stop: report to the user what was "
+                          "tried, your hypothesis, and the options (re-plan the task, route to spec, or extend the "
+                          "budget with `sdd-task.py unblock`). disciplines/systematic-debugging.md."
+                          % (t, what, how),
+                          read=["disciplines/systematic-debugging.md"], gate="user decides how %s proceeds" % t)
+        if ls["spent"]:
+            out["warnings"].append("%s spent its loop budget (%s). Escalate the model once with `sdd-task.py "
+                                   "escalate`, or stop and report to the user." % (t, what))
     if prog["remaining"]:
         cp = prog["current_phase"]
         prompts = ["prompts/implementer.md", "prompts/task-reviewer.md"] if mode == "subagent" else []
@@ -464,6 +641,8 @@ def render_text(r):
         L.append("git     : %s @ %s%s%s" % (g["branch"], g["head"][:7] if g["head"] else "(no commits)",
                                             " (dirty)" if g["dirty"] else "",
                                             " (worktree)" if g["in_worktree"] else ""))
+    if r.get("lanes"):
+        L.append("lanes   : %s" % ", ".join("%s → %s" % (t, l.get("path")) for t, l in r["lanes"].items()))
     L += ["warning : %s" % w for w in r["warnings"]]
     if r["other_features"]:
         L.append("others  : %s" % ", ".join(r["other_features"]))

@@ -63,7 +63,8 @@ All commands run from the repository root, with `S=<skill-dir>/scripts`.
 
      **Never paste session history.** Pick the model explicitly: a cheaper model for
      mechanical 1–2 file tasks, the standard model for integration, the most capable model
-     for design-heavy tasks. Run implementers **one at a time**, never in parallel.
+     for design-heavy tasks. Run implementers one at a time, except for a parallel batch
+     (see **Parallel lanes** below).
    - **inline**: do it yourself, following the steps in order under TDD. Compare each
      `Expected:` line against the real output.
 3. **Handle the implementer's status**:
@@ -80,10 +81,16 @@ All commands run from the repository root, with `S=<skill-dir>/scripts`.
    3. **Do not pre-judge.** If your dispatch says "don't flag X" or "at most Minor", delete that line.
 5. **Fix loop.** It triggers on any spec ❌, any Critical or Important finding, or a gap you
    confirmed.
+   - Count the round first: `python3 $S/sdd-task.py fix <feature> T00N --finding "<summary>"`.
    - Send the findings to the *same* implementer.
    - After each round, re-review only the fix range.
-   - Cap: 3 rounds. After that, escalate the model once. If it still fails, stop and report;
-     never loop forever.
+   - **The budget is enforced.** 3 review rounds, or 3 failed `done` runs, per task. Then `fix`
+     and `done` refuse (exit 3). Escalate the model once with
+     `sdd-task.py escalate <feature> T00N --model <m> --reason "<what kept failing>"` for 3 more
+     (subagent mode only: inline has no implementer to escalate, so it goes straight to stuck).
+     If that fails too, assess reports `implement / stuck`: stop and report to the user (what
+     you tried, your hypothesis, the options). Only the user can extend it; record their
+     decision with `sdd-task.py unblock … --reason "<their words>"`, and the hook asks them first.
    - **Minor** findings are recorded with `sdd-task.py defer`. They are never fixed now.
 6. **Done**:
    ```
@@ -92,6 +99,31 @@ All commands run from the repository root, with `S=<skill-dir>/scripts`.
    It runs the command. On exit 0 it checks the box and appends the ledger line. On failure
    the task stays open: debug it, don't edit the box by hand.
 7. Next task. **Don't ask "should I continue?" between tasks.**
+
+### Parallel lanes (subagent mode)
+
+`[P]` tasks that are adjacent in the plan, touch disjoint files and don't consume each other can
+run at the same time, each in its own git worktree. Inline mode stays sequential.
+
+1. **Plan the steps:** `python3 $S/sdd-task.py lanes <feature>` prints the current phase as
+   `{"run": T}` and `{"parallel": [T, T]}` steps, in plan order. Work through them in order.
+2. **Fork a batch:** `python3 $S/sdd-task.py fork <feature> T004 T005`. The tree must be clean
+   (commit first). It creates `.worktrees/<feature>-T00N` on branch `sdd-lane/<feature>-T00N`
+   for each task and starts each one. The brief names its worktree.
+3. **Dispatch the implementers in one message**, one per lane, each with its own brief. They
+   `cd` into their worktree, run `red`, implement and commit there. The hooks keep each lane
+   to its task's **Files:** and away from `docs/sdd/`; RED evidence still lands in this
+   checkout's `.sdd/`.
+4. **Review each lane** as usual: `sdd-task.py review <feature> --task T00N` diffs only that
+   lane's commits. Fix loops run per lane, with the same budget.
+5. **Join:** `python3 $S/sdd-task.py join <feature>` merges the lanes one by one with
+   `--no-ff`, then removes each worktree and branch (never forced). On a conflict it aborts
+   that merge, keeps the lane, and stops: the plan's Files were wrong. Record a ruling, then
+   rebase the lane onto the feature branch (or redo the task after the others) and join again.
+6. **Done, on the merged result:** run `sdd-task.py done` for each joined task here. It refuses
+   a task whose lane isn't joined, so every Done-when command runs on the integrated code.
+
+Without a parallel subagent tool, run the same steps as `{"run": T}` one at a time; don't fork.
 
 **Prototype profile:** run every remaining phase in this invocation. Check the time box at each
 checkpoint, and descope stretch tasks with `sdd-task.py descope` when behind
@@ -146,5 +178,7 @@ Write `handoff.md` with `From: implement`. Use `To: implement` if phases remain,
 | "The subagent said it's done" | A report is a claim. The diff and the test run are the evidence. |
 | "I'll quickly tidy this unrelated code too" | Not in the plan, so not in this branch. Note it as deferred. |
 | "Third fix attempt, this one will work" | 3 failed fixes means the architecture is wrong. Stop and discuss. |
+| "I'll reset the loop budget and keep going" | The budget is the user's call after one escalation. Report; `unblock` records *their* decision. |
+| "These two tasks are basically independent, I'll fork them" | Only `lanes` decides. Shared files or a Consumes edge means one after the other. |
 | "I'll tick the box, it obviously works" | Only `sdd-task.py done` ticks boxes. |
 | "The hook blocked me, I'll write the file another way" | The block is the rule speaking. Do the step it names. |
