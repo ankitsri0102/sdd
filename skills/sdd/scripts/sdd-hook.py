@@ -35,8 +35,15 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-APPROVALS = Path(".sdd") / "approvals.jsonl"
-RUN = Path(".sdd") / "run.json"          # this session invoked /sdd (written by the prompt hook)
+# Scratch paths are resolved after Repo() moves to the repo top. From a parallel-lane worktree they
+# point at the orchestrator checkout's .sdd/ (assess.work_root), so evidence stays in one place.
+def approvals_path():
+    return A.work_root() / "approvals.jsonl"
+
+
+def run_path():
+    """Marker: this session's user invoked /sdd (written by the prompt hook)."""
+    return A.work_root() / "run.json"
 RUN_MAX_AGE = 12 * 3600                   # when the agent sends no session id
 
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
@@ -44,7 +51,7 @@ CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", "
             ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl"}
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|testing)/|(^|/)test_[^/]+$|_test\.[^/]+$|"
                        r"\.(test|spec)\.[^/]+$|(^|/)conftest\.py$|Tests?\.[^/.]+$", re.I)
-EVIDENCE_NAMES = {"approvals.jsonl", "red.json", "red.log", "evidence.json", "tests.log"}
+EVIDENCE_NAMES = {"approvals.jsonl", "red.json", "red.log", "evidence.json", "tests.log", "loop.json", "lane.json"}
 CHECKED_BOX = re.compile(r"^\s*-\s*\[[xX-]\]\s+\**\s*(T\d{3,})\b", re.M)
 
 APPROVE_WORDS = r"(approved?|lgtm|looks good|go ahead|ship it|sounds good)"
@@ -54,7 +61,7 @@ NEGATED = re.compile(r"(\b(not|never|no)\b|n't)[\w\s,]{0,20}?\b%s\b" % APPROVE_W
 INVOKE = re.compile(r"^\s*/(?:[\w-]+:)?sdd\b|\brun sdd\b", re.I)
 LEAVE = re.compile(r"\b(leave|exit|quit|stop|drop|skip|without|no)\s+(the\s+)?/?sdd\b", re.I)
 
-PROTECTED = r"\S*(?:approvals\.jsonl|red\.(?:json|log)|evidence\.json|tests\.log)"
+PROTECTED = r"\S*(?:approvals\.jsonl|red\.(?:json|log)|evidence\.json|tests\.log|loop\.json|lane\.json)"
 PROTECTED_CMD = re.compile(PROTECTED)
 # Per command segment: does it write a protected file (not merely read one)?
 WRITES_PROTECTED = [
@@ -77,6 +84,7 @@ ASK_CMD = [
     (r"\bgit\s+clean\s+-[a-zA-Z]*f", "git clean"),
     (r"\bgit\s+branch\b[^|;&]*\s-D\b", "force-deleting a branch"),
     (r"\b(drop\s+(table|database|schema)|truncate\s+table)\b", "destructive SQL"),
+    (r"sdd-task\.py\b[^|;&]*\sunblock\b", "extending a task's loop budget"),
     (r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bgh\s+release\s+create\b",
      "publishing"),
 ]
@@ -105,7 +113,7 @@ class Repo:
         self._states = {}
 
     def enabled(self):
-        return self.root.is_dir() or RUN.exists()
+        return self.root.is_dir() or run_path().exists()
 
     def state(self, feature):
         if feature not in self._states:
@@ -140,19 +148,19 @@ class Repo:
     def sdd_run(self, data):
         """True when this session's user invoked /sdd (and has not said to leave it)."""
         try:
-            run = json.loads(RUN.read_text(encoding="utf-8"))
+            run = json.loads(run_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
         sid = data.get("session_id")
         if sid and run.get("session"):
             return sid == run["session"]
-        return dt.datetime.now().timestamp() - RUN.stat().st_mtime < RUN_MAX_AGE
+        return dt.datetime.now().timestamp() - run_path().stat().st_mtime < RUN_MAX_AGE
 
     def ensure_approval_log(self):
         """Create the approval log so assess enforces it from the first message on. Approvals stamped
         before the hooks were installed are carried over as `baseline` entries, so work in flight
         is not sent back to its gates."""
-        if APPROVALS.exists():
+        if approvals_path().exists():
             return
         lines = []
         for s in (self.state(f) for f in A.features(self.root)):
@@ -164,8 +172,8 @@ class Repo:
                                              "feature": s["feature"], "kind": kind, "hash": h, "baseline": True,
                                              "prompt": "(approved before the SDD hooks were installed)"}))
         self._states.clear()
-        APPROVALS.parent.mkdir(parents=True, exist_ok=True)
-        APPROVALS.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
+        approvals_path().parent.mkdir(parents=True, exist_ok=True)
+        approvals_path().write_text("".join(l + "\n" for l in lines), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- UserPromptSubmit
@@ -173,12 +181,12 @@ def track_run(data):
     """Remember that the user invoked /sdd in this session, or forget it when they say to leave it."""
     prompt = data.get("prompt") or ""
     if INVOKE.search(prompt):
-        RUN.parent.mkdir(parents=True, exist_ok=True)
-        RUN.write_text(json.dumps({"session": data.get("session_id"), "prompt": prompt[:200],
+        run_path().parent.mkdir(parents=True, exist_ok=True)
+        run_path().write_text(json.dumps({"session": data.get("session_id"), "prompt": prompt[:200],
                                    "time": dt.datetime.now().isoformat(timespec="seconds")}) + "\n",
                        encoding="utf-8")
-    elif LEAVE.search(prompt) and RUN.exists():
-        RUN.unlink()
+    elif LEAVE.search(prompt) and run_path().exists():
+        run_path().unlink()
 
 
 def on_prompt(repo, data):
@@ -199,7 +207,7 @@ def on_prompt(repo, data):
         if kind:
             entry = {"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": s["feature"],
                      "kind": kind, "hash": h, "session": data.get("session_id"), "prompt": prompt[:300]}
-            with APPROVALS.open("a", encoding="utf-8") as f:
+            with approvals_path().open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
             logged.append("%s of `%s` (%s-hash %s)" % (kind, s["feature"], "Spec" if kind == "spec" else "Tasks", h))
     if logged:
@@ -289,10 +297,13 @@ def guard_code(repo, rel, data):
         return decide("deny", "no code while `%s` is in the %s stage: %s. If this edit has nothing to do with "
                               "SDD, the user can set SDD_GUARD=off." % (s["feature"], s["stage"],
                                                                          why.get(s["stage"], "")))
+    lane = A.lane_info()
     started, ready = [], []
     for s in impl:
         for t in s["task_progress"]["open_ids"]:
-            work = Path(".sdd") / s["feature"] / t
+            if lane and (s["feature"], t) != (lane["feature"], lane["task"]):
+                continue  # in a lane, only the lane's own task counts
+            work = A.work_root() / s["feature"] / t
             if (work / "base").exists():
                 started.append("%s/%s" % (s["feature"], t))
                 if (work / "red.json").exists() or task_needs_no_red(repo, s["feature"], t):
@@ -320,8 +331,9 @@ def rm_targets_safe(segment):
 
 def guard_bash(repo, cmd):
     if PROTECTED_CMD.search(cmd) and any(w.search(seg) for seg in SEGMENTS.split(cmd) for w in WRITES_PROTECTED):
-        return decide("deny", "SDD evidence files (.sdd/approvals.jsonl, red.*, evidence.json, tests.log) are "
-                              "written only by the SDD scripts and hooks.")
+        return decide("deny", "SDD evidence files (.sdd/approvals.jsonl, red.*, evidence.json, tests.log, "
+                              "loop.json, lane.json) are written only by the SDD scripts and hooks. A spent loop "
+                              "budget is the user's decision, not a file to reset.")
     if TASKS_BOX_CMD.search(cmd) and re.search(r"[xX-]\\?\]", cmd):
         return decide("deny", "task boxes change only through `sdd-task.py done` or `descope`; edit other "
                               "parts of tasks.md with the Edit tool.")
@@ -346,6 +358,23 @@ def on_pretool(repo, data):
         return False
     if rel.startswith(".sdd/") and Path(rel).name in EVIDENCE_NAMES:
         return decide("deny", "%s is evidence written only by the SDD scripts and hooks." % rel)
+    lane = A.lane_info()
+    root = repo.root.as_posix().rstrip("/") + "/"
+    if lane:
+        if rel.startswith(root):
+            return decide("deny", "this is the parallel lane for %s: SDD artifacts change only in the orchestrator's "
+                                  "checkout (%s), after `sdd-task.py join`. Put notes in your report instead."
+                          % (lane["task"], lane["home"]))
+        if Path(rel).suffix.lower() in CODE_EXT:
+            try:
+                info = A.task_info((repo.root / lane["feature"] / "tasks.md").read_text(encoding="utf-8"))
+                files = info.get(lane["task"], {}).get("files", [])
+            except OSError:
+                files = []
+            if rel not in files:
+                return decide("deny", "%s lists **Files:** %s. Other lanes are editing other files in parallel, so "
+                                      "%s is off limits here: report NEEDS_CONTEXT and let the orchestrator handle it "
+                                      "after the join." % (lane["task"], ", ".join(files) or "(none)", rel))
     ff = repo.feature_file(rel)
     if ff:
         feature, name = ff
@@ -354,7 +383,6 @@ def on_pretool(repo, data):
         if name == "spec.md":
             return guard_spec(repo, feature)
         return False
-    root = repo.root.as_posix().rstrip("/") + "/"
     if rel.startswith((root, ".sdd/")):
         return False
     return guard_code(repo, rel, data)

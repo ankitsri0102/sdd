@@ -36,10 +36,13 @@ Fixing a symptom counts as a failure. Finish Phase 1 before you propose any fix.
 1. Write a failing test that reproduces the bug (`test-driven-development.md`).
 2. Make a single fix at the root.
 3. Verify it (`verification-before-completion.md`).
-4. If the fix failed, **count your attempts**:
+4. If the fix failed, **count your attempts**. In Stage 3 the scripts count for you: each failed
+   `sdd-task.py done` run and each review round (`sdd-task.py fix`) is one, kept in
+   `.sdd/<feature>/<task>/loop.json`.
    - Fewer than 3: go back to Phase 1 with what you've learned.
-   - **3 or more: stop.** This is not a bad hypothesis; the architecture is wrong. Write it up
-     in the handoff and discuss with the user.
+   - **3 or more: stop.** This is not a bad hypothesis; the architecture is wrong. `done` and
+     `fix` now refuse. You may escalate the model once (`sdd-task.py escalate`); if that fails
+     too, write it up in the handoff and discuss with the user. Never work around the counter.
 
 ## Red flags: STOP, go back to Phase 1
 

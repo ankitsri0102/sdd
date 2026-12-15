@@ -20,6 +20,10 @@ The brief contains the plan's global constraints, then (after the dashed line) y
 **Rulings that affect you:** [LINES FROM progress.md, OR "none"]
 **Write your full report to:** `[REPORT_PATH]`
 
+**Parallel lane?** If the brief has a "Parallel lane" section, other implementers are working on
+other tasks at the same time. Work only in the worktree it names (`cd` there first), edit only
+your task's **Files:**, commit there, and don't touch `docs/sdd/` or run `sdd-task.py done`.
+
 ## Before you begin
 
 If anything in the brief is ambiguous or contradicts the code, **ask now**, by replying with

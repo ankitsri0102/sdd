@@ -18,7 +18,8 @@ interfaces the plan assumes actually exist.
    that implement *and test* it. Any requirement with no task is **Critical**.
 2. **Orphans.** Tasks that serve no requirement (scope creep). Usually Important.
 3. **Ordering and dependencies.** A task that consumes an interface produced later. `[P]` tasks
-   that touch the same files. Phases that can't be demonstrated on their own.
+   that touch the same files, consume each other, or list no **Files:** (they would run in
+   parallel worktrees and collide; `assess-sdd-state.py` lists these too). Phases that can't be demonstrated on their own.
 4. **Interface consistency.** Names, signatures and types must match across the Interfaces
    blocks and steps of all tasks. List every mismatch.
 5. **Testability.** Every behavior task starts with a failing test, and has an `Expected:`

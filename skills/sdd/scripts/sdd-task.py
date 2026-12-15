@@ -12,6 +12,19 @@ Python 3.8+ stdlib only. Run from the repository root.
   sdd-task.py defer  FEATURE "minor finding left for later"
   sdd-task.py descope FEATURE T009 "reason"   mark [-] + ledger line (prototype stretch scope only)
 
+Loop budget (stages/3-implementation.md, "Fix loop"): every failed `done` run and every review fix
+round counts. 3 of either per tier; then `done` and `fix` refuse (exit 3).
+  sdd-task.py fix      FEATURE T003 --finding TEXT   count a review fix round before re-dispatching
+  sdd-task.py escalate FEATURE T003 --model M --reason WHY   once, after the budget is spent: 3 more
+  sdd-task.py unblock  FEATURE T003 --reason WHY     the user's decision to extend (the hook asks them)
+
+Parallel lanes (subagent mode, [P] tasks with disjoint Files):
+  sdd-task.py lanes FEATURE                  safe execution steps for the current phase
+  sdd-task.py fork  FEATURE T004 T005 ...    one git worktree + branch per task, started (brief, BASE)
+  sdd-task.py join  FEATURE [T004 ...]       merge finished lanes back one by one; stop on a conflict
+After join, run `done` for each task here, on the merged result. Lane implementers run `red` and
+commit inside their worktree; evidence still lands in this checkout's .sdd/.
+
 In a repository with no commits yet, BASE is git's empty tree, so the first task can be reviewed.
 
 Workspace (scratch, git-ignored): .sdd/<feature>/<task>/{brief.md,base,report.md,red.log,red.json,
@@ -22,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import re
 import subprocess
@@ -32,6 +46,17 @@ TASK_LINE = re.compile(r"^(\s*-\s*\[)( |x|X|-)(\]\s+\**\s*)(T\d{3,})\b")
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 HEADING = re.compile(r"^#{1,3}\s")
 # Commands that "fail" without testing anything; never accepted as RED evidence.
+HERE = Path(__file__).resolve().parent
+
+
+def _load_assess():
+    spec = importlib.util.spec_from_file_location("sdd_assess", HERE / "assess-sdd-state.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+A = _load_assess()
 TRIVIAL_RED = {"false", "exit 1", "/bin/false", "/usr/bin/false", "! true", "test 1 = 0", "[ 1 = 0 ]"}
 
 
@@ -62,8 +87,31 @@ def paths(root, feature, task=None):
     fdir = Path(root) / feature
     if not (fdir / "tasks.md").is_file():
         die("%s/tasks.md not found" % fdir)
-    work = Path(".sdd") / feature / (task or "")
+    work = A.work_root() / feature / (task or "")
     return fdir, work
+
+
+def not_in_lane(what):
+    lane = A.lane_info()
+    if lane:
+        die("%s runs in the orchestrator's checkout (%s), not inside the %s lane." % (what, lane["home"], lane["task"]))
+
+
+def save_loop(work, d):
+    work.mkdir(parents=True, exist_ok=True)
+    keep = {k: d[k] for k in ("failed", "rounds", "escalated", "extensions", "findings") if k in d}
+    (work / "loop.json").write_text(json.dumps(keep, indent=2) + "\n", encoding="utf-8")
+
+
+def budget_spent(task, d):
+    what = "%d failed runs" % d["failed"] if d["failed"] >= d["cap"] else "%d review rounds" % d["rounds"]
+    nxt = ("Stop and report to the user: what you tried, your hypothesis, and the options (re-plan the task, "
+           "route to spec, or extend with `sdd-task.py unblock` if they agree)."
+           if d["escalated"] or d.get("inline") else
+           "Either escalate the model once (`sdd-task.py escalate <feature> %s --model <m> --reason ...`) or stop "
+           "and report to the user." % task)
+    die("%s spent its loop budget (%s of %d). 3 failed fixes means the approach is wrong, not unlucky. %s "
+        "(disciplines/systematic-debugging.md)" % (task, what, d["cap"], nxt), 3)
 
 
 def warn_if_not_ignored():
@@ -93,13 +141,13 @@ def header(lines):
     return out
 
 
-def cmd_start(a):
-    fdir, work = paths(a.root, a.feature, a.task)
+def start_task(root, feature, task, lane=None):
+    fdir, work = paths(root, feature, task)
     lines = (fdir / "tasks.md").read_text(encoding="utf-8").splitlines()
-    i, block = task_block(lines, a.task)
+    i, block = task_block(lines, task)
     box = TASK_LINE.match(lines[i]).group(2).lower()
     if box in ("x", "-"):
-        die("%s is already %s" % (a.task, "checked off" if box == "x" else "descoped"))
+        die("%s is already %s" % (task, "checked off" if box == "x" else "descoped"))
     warn_if_not_ignored()
     work.mkdir(parents=True, exist_ok=True)
     base = current_base()
@@ -107,14 +155,29 @@ def cmd_start(a):
         print("warning: not a git repository; reviews and commit ranges are unavailable.", file=sys.stderr)
     (work / "base").write_text(base + "\n", encoding="utf-8")
     brief = work / "brief.md"
+    report = work / "report.md"
+    lane_txt = []
+    if lane:
+        brief, report = brief.resolve(), report.resolve()
+        lane_txt = ["## Parallel lane", "",
+                    "Work only in: %s (branch %s). `cd` there first; run the tests, `sdd-task.py red` and your "
+                    "commits there." % (lane["path"], lane["branch"]),
+                    "Other implementers are working on other tasks in parallel. Edit only the files this task "
+                    "lists under **Files:**; if you need another file, report NEEDS_CONTEXT.",
+                    "Don't edit docs/sdd/ and don't run `sdd-task.py done`: the orchestrator does both after "
+                    "`sdd-task.py join`.", ""]
     brief.write_text("\n".join(
-        ["# Task brief: %s / %s" % (a.feature, a.task),
+        ["# Task brief: %s / %s" % (feature, task),
          "", "Spec: %s" % (fdir / "spec.md"), "BASE: %s" % base,
-         "Report file: %s" % (work / "report.md"), "",
-         "## Plan header (global constraints apply to this task)", ""] + header(lines) +
+         "Report file: %s" % report, ""] + lane_txt +
+        ["## Plan header (global constraints apply to this task)", ""] + header(lines) +
         ["", "-" * 60, "## Your task", ""] + block) + "\n", encoding="utf-8")
-    print(json.dumps({"task": a.task, "brief": str(brief), "base": base,
-                      "report": str(work / "report.md")}, indent=2))
+    return {"task": task, "brief": str(brief), "base": base, "report": str(report)}
+
+
+def cmd_start(a):
+    not_in_lane("start")
+    print(json.dumps(start_task(a.root, a.feature, a.task), indent=2))
 
 
 def now_iso():
@@ -163,10 +226,19 @@ def cmd_red(a):
 
 
 def cmd_done(a):
+    not_in_lane("done")
     fdir, work = paths(a.root, a.feature, a.task)
     tasks_p = fdir / "tasks.md"
     lines = tasks_p.read_text(encoding="utf-8").splitlines()
     i, _ = task_block(lines, a.task)
+    lane = A.read_json(work / "lane.json")
+    if lane and lane.get("status") == "forked":
+        die("%s is in a parallel lane (%s) that isn't merged: run `sdd-task.py join %s` first, so the test runs on "
+            "the merged result." % (a.task, lane.get("branch"), a.feature))
+    loop = A.loop_state(work)
+    loop["inline"] = A.field("\n".join(lines), "Mode") == "inline"
+    if loop["spent"]:
+        budget_spent(a.task, loop)
     work.mkdir(parents=True, exist_ok=True)
     log = work / "tests.log"
     r = subprocess.run(a.test, shell=True, capture_output=True, text=True)
@@ -174,14 +246,19 @@ def cmd_done(a):
     log.write_text("$ %s\n%s\nexit %d\n" % (a.test, output, r.returncode), encoding="utf-8")
     last = last_line(output)
     if r.returncode != 0:
-        print("FAIL: `%s` exited %d — %s\nlog: %s\n%s is NOT complete. Use disciplines/systematic-debugging.md."
-              % (a.test, r.returncode, last, log, a.task))
+        loop["failed"] += 1
+        save_loop(work, loop)
+        print("FAIL: `%s` exited %d — %s\nlog: %s\n%s is NOT complete (failed run %d of %d). Use "
+              "disciplines/systematic-debugging.md." % (a.test, r.returncode, last, log, a.task, loop["failed"],
+                                                        loop["cap"]))
         sys.exit(1)
     base_f = work / "base"
     base = base_f.read_text().strip() if base_f.exists() else None
     head = git("rev-parse", "--verify", "-q", "HEAD")
     rng = "%s..%s" % (short(base), head[:7]) if base and head and base != "no-git" else "no-git"
-    if base and head and base == head:
+    if lane and lane.get("status") == "merged":
+        rng = "%s..%s (lane %s)" % (short(lane["base"]), lane["head"][:7], lane["branch"])
+    elif base and head and base == head:
         print("warning: no commits since BASE. Did you commit the task?", file=sys.stderr)
     red = read_red(work)
     if red is None:
@@ -198,22 +275,28 @@ def cmd_done(a):
     m = TASK_LINE.match(lines[i])
     lines[i] = m.group(1) + "x" + lines[i][m.end(2):]
     tasks_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    append_ledger(fdir, "Task %s: complete (commits %s, %s, tests: `%s` → exit 0 — %s)%s"
-                  % (a.task, rng, red_txt, a.test, last, " " + a.note if a.note else ""))
+    loops = "".join([", failed runs: %d" % loop["failed"] if loop["failed"] else "",
+                     ", review rounds: %d" % loop["rounds"] if loop["rounds"] else ""])
+    append_ledger(fdir, "Task %s: complete (commits %s, %s, tests: `%s` → exit 0 — %s%s)%s"
+                  % (a.task, rng, red_txt, a.test, last, loops, " " + a.note if a.note else ""))
     print("PASS: %s checked off and recorded in %s" % (a.task, fdir / "progress.md"))
 
 
 def cmd_review(a):
     fdir, work = paths(a.root, a.feature)
     base = a.base
+    lane = A.read_json(A.work_root() / a.feature / a.task / "lane.json") if a.task else None
     if not base and a.task:
-        bf = Path(".sdd") / a.feature / a.task / "base"
+        bf = A.work_root() / a.feature / a.task / "base"
         base = bf.read_text().strip() if bf.exists() else None
     if not base:
         die("give --base SHA (or --task with a recorded BASE)")
     if base == "no-git":
         die("this task was started outside a git repository; there is nothing to diff")
-    head = git("rev-parse", a.head) or die("not a git repo or bad --head")
+    want = a.head
+    if not want and lane:  # only this lane's commits, not the other lanes merged since
+        want = lane["head"] if lane.get("status") == "merged" else lane["branch"]
+    head = git("rev-parse", want or "HEAD") or die("not a git repo or bad --head")
     stat = git("diff", "--stat", base, head) or ""
     diff = git("diff", base, head)
     if diff is None:
@@ -222,7 +305,7 @@ def cmd_review(a):
     out = work / ("review-%s-%s.diff" % (short(base).strip("()"), head[:7]))
     red = ""
     if a.task:
-        tdir = Path(".sdd") / a.feature / a.task
+        tdir = A.work_root() / a.feature / a.task
         rec = read_red(tdir)
         if rec and rec.get("waived"):
             red = "\n## RED evidence\n\nWaived: %s\n" % rec["waived"]
@@ -270,6 +353,171 @@ def cmd_descope(a):
     print("descoped %s and recorded it in %s" % (a.task, fdir / "progress.md"))
 
 
+def cmd_fix(a):
+    not_in_lane("fix")
+    fdir, work = paths(a.root, a.feature, a.task)
+    task_block((fdir / "tasks.md").read_text(encoding="utf-8").splitlines(), a.task)
+    loop = A.loop_state(work)
+    if loop["spent"]:
+        budget_spent(a.task, loop)
+    loop["rounds"] += 1
+    loop.setdefault("findings", []).append({"round": loop["rounds"], "time": now_iso(), "finding": a.finding})
+    save_loop(work, loop)
+    print("review round %d of %d for %s: send the findings to the same implementer, then re-review only the "
+          "fix range." % (loop["rounds"], loop["cap"], a.task))
+
+
+def cmd_escalate(a):
+    not_in_lane("escalate")
+    fdir, work = paths(a.root, a.feature, a.task)
+    loop = A.loop_state(work)
+    if loop["escalated"]:
+        die("%s was already escalated to %s. The next decision is the user's." % (a.task, loop["escalated"]["model"]))
+    if A.field((fdir / "tasks.md").read_text(encoding="utf-8"), "Mode") == "inline":
+        die("inline mode has no implementer to escalate: you are the model. Stop and report to the user "
+            "(disciplines/systematic-debugging.md).")
+    if not loop["spent"]:
+        die("%s's loop budget is not spent yet (%d failed runs, %d review rounds of %d). Keep debugging "
+            "(disciplines/systematic-debugging.md)." % (a.task, loop["failed"], loop["rounds"], loop["cap"]))
+    what = "%d failed runs" % loop["failed"] if loop["failed"] >= loop["cap"] else "%d review rounds" % loop["rounds"]
+    loop["escalated"] = {"model": a.model, "reason": a.reason, "time": now_iso()}
+    save_loop(work, loop)
+    append_ledger(fdir, "Ruling: %s escalated to %s after %s — %s — the user decides if it fails again"
+                  % (a.task, a.model, what, a.reason))
+    print("escalated %s to %s: %d more attempts. Re-dispatch with the failure history, not the session."
+          % (a.task, a.model, A.LOOP_CAP))
+
+
+def cmd_unblock(a):
+    not_in_lane("unblock")
+    fdir, work = paths(a.root, a.feature, a.task)
+    loop = A.loop_state(work)
+    if not loop["spent"]:
+        die("%s's loop budget is not spent; there is nothing to unblock." % a.task)
+    loop["extensions"] += 1
+    save_loop(work, loop)
+    append_ledger(fdir, "Ruling: %s loop budget extended by the user — %s" % (a.task, a.reason))
+    print("extended %s's loop budget by %d attempts (recorded as a ruling)." % (a.task, A.LOOP_CAP))
+
+
+def plan_of(root, feature):
+    fdir, _ = paths(root, feature)
+    return A.parallel_plan((fdir / "tasks.md").read_text(encoding="utf-8"))
+
+
+def cmd_lanes(a):
+    p = plan_of(a.root, a.feature)
+    print(json.dumps({"phase": p["phase"], "steps": p["steps"], "conflicts": p["conflicts"]}, indent=2))
+
+
+def dirty(cwd=None):
+    """Uncommitted changes, ignoring SDD scratch."""
+    r = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True)
+    return [l for l in r.stdout.splitlines() if l.strip() and not l[3:].startswith(".sdd/")]
+
+
+def run_git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+
+def cmd_fork(a):
+    not_in_lane("fork")
+    if len(a.tasks) < 2:
+        die("a lane of one is just a task: use `sdd-task.py start`.", 2)
+    if len(set(a.tasks)) != len(a.tasks):
+        die("a task is listed twice", 2)
+    p = plan_of(a.root, a.feature)
+    first = p["steps"][0] if p["steps"] else None
+    if not first or "parallel" not in first:
+        die("the next step of %s is %s, not a parallel batch: finish it first (`sdd-task.py lanes %s`)."
+            % (p["phase"], first and first.get("run"), a.feature))
+    stray = [t for t in a.tasks if t not in first["parallel"]]
+    if stray:
+        die("%s can't join this batch; the safe batch is %s (shared files, same-run Consumes, or plan order). "
+            "See `sdd-task.py lanes %s`." % (", ".join(stray), ", ".join(first["parallel"]), a.feature))
+    head = git("rev-parse", "--verify", "-q", "HEAD") or die("fork needs a git repository with a commit")
+    if dirty():
+        die("commit (or stash) your changes first: lanes branch from HEAD and would miss them.\n" +
+            "\n".join(dirty()))
+    branch = git("branch", "--show-current") or die("fork needs a branch, not a detached HEAD")
+    home = Path(git("rev-parse", "--show-toplevel")).resolve()
+    common = Path(git("rev-parse", "--git-common-dir"))
+    common = (common if common.is_absolute() else Path.cwd() / common).resolve()
+    main_top = common.parent if common.name == ".git" else home
+    lanes_dir = main_top / ".worktrees"
+    if run_git("check-ignore", "-q", ".worktrees/x", cwd=main_top).returncode != 0:
+        exclude = common / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as f:
+            f.write("\n/.worktrees/\n")
+    out = []
+    for t in a.tasks:
+        lb, path = "sdd-lane/%s-%s" % (a.feature, t), lanes_dir / ("%s-%s" % (a.feature, t))
+        if path.exists() or git("rev-parse", "--verify", "-q", "refs/heads/" + lb):
+            die("%s already has a lane (%s, branch %s). Join it or remove it first." % (t, path, lb))
+        r = run_git("worktree", "add", "-q", "-b", lb, str(path), head)
+        if r.returncode:
+            die("git worktree add failed for %s: %s" % (t, r.stderr.strip()))
+        lane = {"feature": a.feature, "task": t, "home": str(home), "branch": lb, "path": str(path),
+                "base": head, "integration": branch, "status": "forked", "time": now_iso()}
+        gd = run_git("rev-parse", "--absolute-git-dir", cwd=path).stdout.strip()
+        Path(gd, A.LANE_MARKER).write_text(json.dumps(lane, indent=2) + "\n", encoding="utf-8")
+        info = start_task(a.root, a.feature, t, lane=lane)
+        (A.work_root() / a.feature / t / "lane.json").write_text(json.dumps(lane, indent=2) + "\n", encoding="utf-8")
+        out.append(dict(info, path=str(path), branch=lb))
+    print(json.dumps({"integration": branch, "base": head, "lanes": out,
+                      "next": "Dispatch one implementer per lane in parallel (its brief names the worktree). Review "
+                              "each lane (`sdd-task.py review %s --task T`), then `sdd-task.py join %s`."
+                              % (a.feature, a.feature)}, indent=2))
+
+
+def cmd_join(a):
+    not_in_lane("join")
+    _, fwork = paths(a.root, a.feature)
+    lanes = []
+    for lj in sorted(fwork.glob("T*/lane.json")):
+        lane = A.read_json(lj)
+        if lane and lane.get("status") == "forked" and (not a.tasks or lane["task"] in a.tasks):
+            lanes.append((lj, lane))
+    if not lanes:
+        die("no unmerged lanes for %s%s" % (a.feature, " among " + ", ".join(a.tasks) if a.tasks else ""))
+    if dirty():
+        die("commit (or stash) your changes before joining:\n" + "\n".join(dirty()))
+    branch = git("branch", "--show-current")
+    joined = []
+    for lj, lane in lanes:
+        t = lane["task"]
+        if branch != lane["integration"]:
+            die("lanes merge into %s; you are on %s. Switch back first." % (lane["integration"], branch))
+        head = git("rev-parse", "--verify", "-q", lane["branch"]) or die("%s's branch %s is gone" % (t, lane["branch"]))
+        if head == lane["base"]:
+            die("%s has no commits in its lane yet (%s). Joined so far: %s" % (t, lane["branch"], ", ".join(joined)
+                                                                                   or "none"))
+        if Path(lane["path"]).exists() and dirty(lane["path"]):
+            die("%s's worktree has uncommitted changes (%s): commit them in the lane first. Joined so far: %s"
+                % (t, lane["path"], ", ".join(joined) or "none"))
+        r = run_git("merge", "--no-ff", "--no-edit", "-m", "merge(sdd): %s %s (parallel lane)" % (a.feature, t),
+                    lane["branch"])
+        if r.returncode:
+            clash = git("diff", "--name-only", "--diff-filter=U") or "(unknown)"
+            run_git("merge", "--abort")
+            die("merging %s conflicted on: %s. The merge was aborted; joined so far: %s. The plan said these tasks "
+                "were independent, so record a ruling, then rebase the lane onto %s (or redo %s after the others) "
+                "and join again. The lane is kept: %s"
+                % (t, clash.replace("\n", ", "), ", ".join(joined) or "none", lane["integration"], t, lane["path"]))
+        lane.update(status="merged", head=head, merged_as=git("rev-parse", "HEAD"), joined=now_iso())
+        lj.write_text(json.dumps(lane, indent=2) + "\n", encoding="utf-8")
+        joined.append(t)
+        for cmd, what in ((["worktree", "remove", lane["path"]], "remove worktree"),
+                          (["branch", "-d", lane["branch"]], "delete branch")):
+            rr = run_git(*cmd)
+            if rr.returncode:
+                print("warning: couldn't %s for %s (%s); left in place." % (what, t, rr.stderr.strip()),
+                      file=sys.stderr)
+    print(json.dumps({"joined": joined, "next": "Run `sdd-task.py done %s <task> --test \"<Done-when>\"` for each "
+                      "joined task: the tests now run on the merged result." % a.feature}, indent=2))
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="SDD Stage 3 execution helper.")
     ap.add_argument("--root", default="docs/sdd")
@@ -285,12 +533,24 @@ def main(argv):
     d.add_argument("--note", default="", help="e.g. 'review clean' or '1 deferred'")
     d.set_defaults(fn=cmd_done)
     r = sub.add_parser("review"); r.add_argument("feature"); r.add_argument("--base"); r.add_argument("--task")
-    r.add_argument("--head", default="HEAD"); r.set_defaults(fn=cmd_review)
+    r.add_argument("--head", help="default HEAD, or the task's lane head"); r.set_defaults(fn=cmd_review)
     for k in ("ruling", "defer"):
         n = sub.add_parser(k); n.add_argument("feature"); n.add_argument("text")
         n.set_defaults(fn=cmd_note("Ruling" if k == "ruling" else "Deferred"))
     x = sub.add_parser("descope"); x.add_argument("feature"); x.add_argument("task"); x.add_argument("reason")
     x.set_defaults(fn=cmd_descope)
+    f = sub.add_parser("fix"); f.add_argument("feature"); f.add_argument("task")
+    f.add_argument("--finding", required=True, help="the review finding being sent back"); f.set_defaults(fn=cmd_fix)
+    e = sub.add_parser("escalate"); e.add_argument("feature"); e.add_argument("task")
+    e.add_argument("--model", required=True); e.add_argument("--reason", required=True)
+    e.set_defaults(fn=cmd_escalate)
+    u = sub.add_parser("unblock"); u.add_argument("feature"); u.add_argument("task")
+    u.add_argument("--reason", required=True, help="the user's decision, in their words"); u.set_defaults(fn=cmd_unblock)
+    ln = sub.add_parser("lanes"); ln.add_argument("feature"); ln.set_defaults(fn=cmd_lanes)
+    fk = sub.add_parser("fork"); fk.add_argument("feature"); fk.add_argument("tasks", nargs="+")
+    fk.set_defaults(fn=cmd_fork)
+    j = sub.add_parser("join"); j.add_argument("feature"); j.add_argument("tasks", nargs="*")
+    j.set_defaults(fn=cmd_join)
     a = ap.parse_args(argv)
     a.fn(a)
     return 0
