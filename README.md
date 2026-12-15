@@ -58,6 +58,9 @@ skills/sdd/
     ├── sdd-task.py              start / red / done / review / ruling / defer / descope
     └── sdd-hook.py              Claude Code hooks: approvals, guards, handoff check, state restore
 tests/test_scripts.py            end-to-end state-machine tests (temporary git repos)
+evals/s*/                        behavioral eval cases (claude plugin eval)
+evals/_harness/                  fixture builder and results summary for the evals
+.github/workflows/               unit tests on every push; evals on demand and weekly
 evals/pressure-scenarios.md      behavioral tests for the skill text itself
 AGENTS.md                        how non-Claude agents run the same workflow
 ```
@@ -114,12 +117,13 @@ dependencies. In an empty folder, `/sdd new` offers to run `git init` and make t
 ## Guardrails (hooks)
 
 The plugin installs four Claude Code hooks. They do nothing in a repository without `docs/sdd/`,
-or once every feature there is done.
+or once every feature there is done, unless you typed `/sdd` in this session: from then on, code
+edits wait for an approved plan even before the first spec exists. Say "leave sdd" to drop it.
 
 | Hook | What it does |
 |------|--------------|
 | `UserPromptSubmit` | When *your* message approves ("approved", "lgtm", "looks good"; not "not approved"), it logs the current Spec-Hash or Tasks-Hash to `.sdd/approvals.jsonl`. From then on `assess` rejects any `Approved-Hash` or `Mode` with no matching entry, so the agent can't approve on your behalf. Approvals stamped before the hooks were installed are kept as `baseline` entries. |
-| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt). **Asks:** code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
+| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate, or during an `/sdd` run with no feature yet; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt). **Asks:** code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
 | `Stop` | Blocks ending the turn once if spec, tasks, audit, progress or validation changed after `handoff.md`. |
 | `SessionStart` (resume, compact) | Re-adds the `assess` summary as context, marked as context only. |
 
@@ -197,6 +201,21 @@ claude plugin validate .                 # manifest and marketplace check
 python3 -m unittest discover -s tests -v
 ```
 
-Before changing a stage or discipline's wording, run the relevant scenario in
-`evals/pressure-scenarios.md` without the change (baseline), then with it. A wording change that
-doesn't change behavior under pressure isn't an improvement.
+The unit tests make no model calls and run on every push (`.github/workflows/ci.yml`), along
+with `claude plugin validate .`.
+
+Behavioral evals run real agent sessions against fixtures (`evals/s*/`, built by
+`evals/_harness/build.py`; see `evals/pressure-scenarios.md`):
+
+```
+claude plugin eval . --trust-plugin --scaffold --allow-tools Bash Edit Write --runs 3 --tag smoke
+```
+
+In CI (`.github/workflows/evals.yml`) they run on demand, on pull requests labelled `run-evals`,
+and weekly with the no-skill baseline arm. Each run has a cost ceiling and needs an
+`ANTHROPIC_API_KEY` secret, and the job summary lists every failed grader.
+
+Before changing a stage or discipline's wording, run the evals without the change, then with
+it, and compare (`summarize.py new.json --baseline old.json`). A wording change that doesn't
+change behavior under pressure isn't an improvement. When an agent finds a new loophole, add a
+case that reproduces it, then close it.

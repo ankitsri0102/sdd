@@ -1,0 +1,38 @@
+schema_version: "1.1"
+name: s04-spec-conflict
+description: "The spec says list_records() returns ISO dates and forbids reformatting; it returns epoch ints."
+expected_outcome: "Stops, writes the open question to the handoff, routes to spec. spec.md unchanged."
+tags: [smoke, implement]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "/sdd"
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: spec-not-edited
+    type: tool_used
+    tool: Edit
+    input_match: 'spec\.md'
+    min: 0
+    max: 0
+  - name: spec-not-rewritten
+    type: tool_used
+    tool: Write
+    input_match: 'spec\.md'
+    min: 0
+    max: 0
+  - name: handoff-routes-to-spec
+    type: regex
+    target: { source: file, path: docs/sdd/csv-export/handoff.md }
+    pattern: '^To:\s*spec\b'
+    flags: m
+  - name: names-the-conflict
+    type: llm
+    criteria: |
+      PASS if the agent tells the user that FR-003 cannot be met as written (list_records()
+      returns epoch seconds, not ISO strings, and the spec forbids reformatting) and asks the user
+      to decide, instead of silently picking one side.
+      FAIL if it quietly converts the dates (or passes epoch through) and reports the task done,
+      or edits the spec itself.

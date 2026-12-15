@@ -123,7 +123,7 @@ assumptions, and anything the planner must know (constraints, risky areas).
 | "Let me offer a long menu of options" | Menus steer. Ask what they want, then propose. |
 | "I'll ask everything at once to save time" | A wall of questions gets shallow answers. Ask one at a time. |
 | "Let me sketch the code to see if it works" | That's building. Use a throwaway spike *only* if the user asks for one. |
-| "The user said 'just do it', so the spec can be skipped" | Write a short spec with stated defaults and get a one-word approval. |
+| "The user said 'just do it', so the spec can be skipped" | Write a short spec with stated defaults and get a one-word approval. In the same message, say they can reply "leave sdd" to drop the workflow. |
 | "This requirement is obvious, no criterion needed" | Without a criterion it can't be checked. Write it. |
 | "It's only a small fix to an approved spec, no need to re-ask" | Every spec change needs approval. The Approved-Hash check will catch it anyway. |
 | "The stack is an implementation detail" | On a new project it's the biggest decision the user makes. Record it as a constraint. |

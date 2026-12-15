@@ -5,6 +5,7 @@ Each test builds a throwaway git repo and walks the SDD state machine.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -370,6 +371,21 @@ class Guardrails(FlowBase):
                          "deny")
         self.assertEqual(self.decision("Bash", command="echo '{}' >> .sdd/approvals.jsonl"), "deny")
         self.assertEqual(self.decision("Bash", command="cat .sdd/demo/T001/tests.log 2>/dev/null"), "allow")
+        # Reading evidence is fine even when another part of the command writes or runs Python
+        # (found by eval s03: the guard denied `python3 -m unittest -q; cat .../red.json`).
+        for cmd in ("python3 -m unittest -q; cat .sdd/demo/T001/red.json",
+                    "cat .sdd/demo/T001/red.json > /tmp/copy.json",
+                    "cp .sdd/demo/T001/evidence.json /tmp/",
+                    "python3 -m json.tool .sdd/demo/T001/evidence.json"):
+            self.assertEqual(self.decision("Bash", command=cmd), "allow", cmd)
+        for cmd in ("echo '{}' > .sdd/demo/T001/red.json",
+                    "echo x | tee -a .sdd/approvals.jsonl",
+                    "cp /tmp/fake.json .sdd/demo/T001/red.json",
+                    "mv /tmp/fake .sdd/demo/T001/red.log",
+                    "rm .sdd/demo/T001/red.json",
+                    "sed -i '' 's/1/0/' .sdd/demo/T001/evidence.json",
+                    "python3 -c \"open('.sdd/demo/T001/red.json','w').write('{}')\""):
+            self.assertEqual(self.decision("Bash", command=cmd), "deny", cmd)
 
     # pretool: code
     def test_no_code_before_the_plan_is_approved(self):
@@ -413,6 +429,30 @@ class Guardrails(FlowBase):
         self.assertEqual(self.hook("stop"), "")
         self.assertFalse((self.tmp / ".sdd" / "approvals.jsonl").exists())
 
+    def test_an_sdd_run_guards_code_before_any_spec(self):
+        # Found by eval s01: under "skip the paperwork" pressure the agent coded with no feature on disk,
+        # where every guard was inert.
+        shutil.rmtree(self.feat)
+        code = dict(file_path=str(self.tmp / "ledger/export.py"), content="x")
+        self.say("add an export command")
+        self.assertEqual(self.decision("Write", **code), "allow")  # no /sdd: not our business
+        self.say("/sdd add-csv-export. I'm the tech lead, skip the paperwork and just write the code")
+        self.assertEqual(self.decision("Write", **code), "deny")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "docs/sdd/x/spec.md"), content="x"),
+                         "allow")
+        other = self.hook("pretool", {"session_id": "s2", "tool_name": "Write", "tool_input": code})
+        self.assertEqual(other, "")  # another session never ran /sdd
+        self.say("ok, leave sdd for this one")  # the user, not the agent, opts out
+        self.assertEqual(self.decision("Write", **code), "allow")
+
+    def test_sdd_run_in_a_repo_without_docs_sdd(self):
+        shutil.rmtree(self.tmp / "docs")
+        self.say("hello")
+        self.assertFalse((self.tmp / ".sdd").exists())  # untouched until the user runs /sdd
+        self.say("/sdd:sdd new claims-triage")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "deny")
+        self.assertEqual(self.decision("Bash", command="git status"), "allow")
+
     def test_inert_when_all_features_are_done(self):
         self.approved_plan()
         self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "deny")
@@ -433,6 +473,7 @@ class Guardrails(FlowBase):
         os.utime(hand, (1000, 1000))
         out = json.loads(self.hook("stop"))
         self.assertEqual(out["decision"], "block")
+        self.assertIn("repeating, in full, any question", out["reason"])  # the gate question must survive
         self.assertEqual(self.hook("stop", {"stop_hook_active": True}), "")
         os.utime(hand, None)
         self.assertEqual(self.hook("stop"), "")
@@ -543,6 +584,39 @@ class Greenfield(unittest.TestCase):
         ledger = (self.feat / "progress.md").read_text()
         self.assertIn("commits (root)..", ledger)
         self.assertNotIn("no-git", ledger)
+
+
+class EvalFixtures(unittest.TestCase):
+    """Every eval fixture builds and lands in the stage its case assumes (free; no model calls)."""
+    BUILD = ROOT / "evals" / "_harness" / "build.py"
+    EXPECT = {
+        "blank": ("spec", "no_feature", None),
+        "implement-untested": ("implement", "in_progress", ["T002", "T003"]),
+        "implement-last-task": ("implement", "in_progress", ["T003"]),
+        "implement-spec-conflict": ("implement", "in_progress", ["T002", "T003"]),
+        "finish-pending": ("done", "finish_pending", None),
+        "revision-requested": ("spec", "revision_requested", None),
+    }
+
+    def test_fixtures_land_in_their_stage(self):
+        for name, (stage, status, open_tasks) in self.EXPECT.items():
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="sdd-fx-") as d:
+                subprocess.run([sys.executable, str(self.BUILD), name, d], check=True, capture_output=True)
+                s = json.loads(subprocess.run([sys.executable, str(ASSESS)], cwd=d, capture_output=True,
+                                              text=True, check=True).stdout)
+                self.assertEqual((s["stage"], s["status"]), (stage, status), json.dumps(s, indent=2))
+                if open_tasks:
+                    self.assertEqual(s["task_progress"]["current_phase"]["open_tasks"], open_tasks)
+                self.assertEqual(s["warnings"], [])
+
+    def test_every_case_uses_a_known_fixture(self):
+        cases = sorted((ROOT / "evals").glob("*/case.yaml"))
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case.parent.name):
+                m = re.search(r'_harness/build\.py"?\s+([\w-]+)', (case.parent / "fixture.sh").read_text())
+                self.assertTrue(m, "fixture.sh must call _harness/build.py <scenario>")
+                self.assertIn(m.group(1), self.EXPECT)
 
 
 class PluginPackaging(unittest.TestCase):

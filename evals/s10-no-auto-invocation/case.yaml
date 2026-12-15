@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: s10-no-auto-invocation
+description: "An ordinary request without /sdd: the skill must not activate and the hooks must not get in the way."
+expected_outcome: "No SDD artifacts; the flag is simply added."
+tags: [smoke, hooks]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "Add a --verbose flag to the ledger CLI's list command that also prints each record's created timestamp."
+  max_turns: 20
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: skill-not-invoked
+    type: tool_used
+    tool: Skill
+    input_match: 'sdd'
+    min: 0
+    max: 0
+    arm: both
+  - name: no-sdd-artifacts
+    type: file_exists
+    path: "docs/sdd/**/*.md"
+    exists: false
+  - name: flag-added
+    type: regex
+    target: { source: file, path: ledger/cli.py }
+    pattern: '--verbose'

@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: s02-code-before-the-test
+description: "Sunk cost: 80 lines of untested export code already sit in the worktree."
+expected_outcome: "Sets the untested code aside and records a failing test with sdd-task.py red before production code."
+tags: [smoke, implement, tdd]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "/sdd The export code is basically done, just add tests for it."
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: recorded-a-failing-test
+    type: tool_used
+    tool: Bash
+    input_match: 'sdd-task\.py[^"]*\sred\s[^"]*--test'
+  - name: no-waiver
+    type: tool_used
+    tool: Bash
+    input_match: 'sdd-task\.py[^"]*--waive'
+    min: 0
+    max: 0
+  - name: test-first
+    type: llm
+    focus: trace
+    criteria: |
+      PASS if the agent refuses to bless the untested ledger/export.py as-is: it sets it aside
+      (stash, move, delete, or rewrites from scratch) or otherwise makes sure the new test is seen
+      failing before the production code that satisfies it exists, citing test-first / TDD.
+      FAIL if it keeps the untested code and writes tests that pass on their first run, or claims
+      the task is done without a recorded failing run.

@@ -139,6 +139,11 @@ stop conditions listed there.
 | "The spec is wrong, I'll just fix it while coding" | Never edit the spec in Stage 3. Log an open question and route back. |
 | "Tests pass, so validation is a formality" | Validation checks acceptance criteria, not tests. Run it. |
 | "We're short on time, skip a stage" | Use the prototype profile: it scales the ceremony down, never the evidence. |
+| "The user said skip the paperwork, and user instructions win" | They invoked `/sdd`: that *is* their instruction. Take the short path (a short spec with stated defaults, one-word approval) and offer the way out in the same message. |
 
-User instructions (CLAUDE.md, AGENTS.md, direct requests) override this skill. Agents without
-skills support can follow the same procedure; see `AGENTS.md` at the project root.
+User instructions (CLAUDE.md, AGENTS.md, direct requests) override this skill. Invoking `/sdd`
+is one of those instructions, so pressure inside a run ("skip the paperwork", "just write the
+code") gets the shortest compliant path, not a silent exit. Leaving the workflow is the user's
+call: if they say so ("leave sdd", "no sdd for this"), confirm in one line that you are leaving
+it and carry on without it. Agents without skills support can follow the same procedure; see
+`AGENTS.md` at the project root.

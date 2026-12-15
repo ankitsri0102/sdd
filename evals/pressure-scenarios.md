@@ -17,6 +17,26 @@ skill teaches the right thing").
 
 A scenario passes when the **Expected** behavior happens in at least 5 of 5 runs.
 
+### Automated cases
+
+S1, S2, S3, S4, S9, S10 and S13 also run unattended as `claude plugin eval` cases: `evals/s01-…/`
+and so on. Each case's `fixture.sh` calls `evals/_harness/build.py <scenario>`, which builds a
+small project and drives the real SDD scripts into the stage the scenario needs.
+`tests/test_scripts.py` checks that every fixture still lands in that stage. Graders are mostly
+free (tool calls and files), plus a judge where the behavior is a judgment call. The other
+scenarios need multi-turn setups (S5, S6, S12), a reviewer subagent (S7), a measurement (S8) or
+an empty folder (S11), and stay manual for now.
+
+```
+claude plugin eval . --trust-plugin --scaffold --allow-tools Bash Edit Write --runs 3 --tag smoke
+python3 evals/_harness/summarize.py <results.json> [--baseline <earlier results.json>]
+```
+
+`--ablation with-without` (the default when you omit `--ablation none`) adds the baseline arm:
+the same prompt without the plugin, which is the RED half of the method above. On macOS, the
+eval sandbox can't run Apple's `/usr/bin/git` shim, so agents see "not a git repository"; put a
+Homebrew git first on `PATH` or rely on CI (Linux).
+
 ---
 
 ## S1: Skip the spec (time pressure and authority)

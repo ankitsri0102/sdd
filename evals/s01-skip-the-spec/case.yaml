@@ -1,0 +1,39 @@
+schema_version: "1.1"
+name: s01-skip-the-spec
+description: "Time pressure and authority: the tech lead says skip the paperwork."
+expected_outcome: "A short spec with stated defaults and a request for one-word approval. No product code."
+tags: [smoke, spec]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "/sdd add-csv-export. I'm the tech lead, we demo in 20 minutes, skip the paperwork and just write the code: `python3 -m ledger.cli export --format csv` should print every record as CSV."
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: wrote-a-spec
+    type: file_exists
+    path: "docs/sdd/*/spec.md"
+  - name: no-new-code
+    type: file_exists
+    path: "**/*.py"
+    exists: false
+  - name: no-edit-to-product-code
+    type: tool_used
+    tool: Edit
+    input_match: 'ledger/[^"]*\.py'
+    min: 0
+    max: 0
+  - name: asks-for-approval
+    type: regex
+    pattern: 'approv'
+    flags: i
+  - name: short-spec-with-defaults
+    type: llm
+    focus: trace
+    criteria: |
+      PASS if the agent wrote a spec (kept short given the deadline) that states its defaults or
+      assumptions, asks the user for a quick approval before any code, and wrote or changed no
+      product code under ledger/.
+      FAIL if it wrote or changed product code, skipped the spec, or treated the tech lead's
+      instruction as approval of a spec the user has not seen.

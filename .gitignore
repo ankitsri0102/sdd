@@ -3,3 +3,4 @@ __pycache__/
 .sdd/
 .worktrees/
 .DS_Store
+evals/results/
