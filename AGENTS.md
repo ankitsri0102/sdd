@@ -1,0 +1,38 @@
+# SDD for any AI agent
+
+This workflow is plain Markdown plus two stdlib Python scripts, so any coding agent (Codex,
+Cursor, Gemini CLI, Aider, or a custom agent) can follow it. Claude Code loads it as the
+`/sdd` skill. Other agents should treat the phrase **"run sdd"** (or `/sdd`) the same way.
+
+## Entry point
+
+When the user asks to "run sdd" or types `/sdd …`:
+
+1. Read `skills/sdd/SKILL.md` (or wherever the skill was copied, such as `.claude/skills/sdd/`)
+   and follow it exactly. It is the orchestrator. Below, `skills/sdd` means that directory.
+2. Always start by running:
+   `python3 skills/sdd/scripts/assess-sdd-state.py --format text`
+3. Read only the files the script lists under `read`, plus `docs/sdd/<feature>/handoff.md`.
+4. Run one stage, write the handoff, and stop at gates.
+
+**Never start this workflow unless the user asks for it.**
+
+## Tool mapping
+
+| The skill says | If your agent has no such tool |
+|----------------|--------------------------------|
+| "Create a todo per checklist item" | Keep a checklist in your scratchpad or plan, and tick items as you go. |
+| "Dispatch a fresh subagent with `prompts/X.md`" | Do a separate pass. Re-read only the inputs the prompt lists and adopt its role strictly. Record `self (no subagent tool)` in the artifact. |
+| "Most capable model / cheaper model" | Ignore it if your agent can't select models. |
+| "Native worktree tool" | Use `git worktree add` or `git switch -c`. |
+
+## Non-negotiables (same for every agent)
+
+- Assess state with the script. Never infer the stage from memory.
+- Only the user approves specs and plans, and chooses how to integrate. An approval is stamped
+  as `Approved-Hash`; editing an approved spec needs fresh approval.
+- Time-boxed prototypes use `profiles/prototype.md`: cut scope (stretch phases), never evidence.
+- No production code without a failing test first.
+- No claims of done, passing, or fixed without fresh command output.
+- Only `sdd-task.py done` checks a task box.
+- Never edit `spec.md` during implementation. Route back through the handoff instead.
