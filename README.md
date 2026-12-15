@@ -129,7 +129,7 @@ edits wait for an approved plan even before the first spec exists. Say "leave sd
 | Hook | What it does |
 |------|--------------|
 | `UserPromptSubmit` | When *your* message approves ("approved", "lgtm", "looks good"; not "not approved"), it logs the current Spec-Hash or Tasks-Hash to `.sdd/approvals.jsonl`. From then on `assess` rejects any `Approved-Hash` or `Mode` with no matching entry, so the agent can't approve on your behalf. Approvals stamped before the hooks were installed are kept as `baseline` entries. |
-| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate, or during an `/sdd` run with no feature yet; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt; a `**Pin:**` task needs its `pin`); in a parallel lane, edits outside the task's **Files:** or to `docs/sdd/`. **Asks:** extending a loop budget (`sdd-task.py unblock`); building on a red baseline (`baseline --accept-red`); edits under `project.md`'s Protected paths; an edit that removes or rewords a protected path or Hard rule; code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
+| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate, or during an `/sdd` run with no feature yet; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt; a `**Pin:**` task needs its `pin`); in a parallel lane, edits outside the task's **Files:** or to `docs/sdd/`. **Asks:** extending a loop budget (`sdd-task.py unblock`); building on a red baseline (`baseline --accept-red`); edits and shell writes under `project.md`'s Protected paths; an edit that removes or rewords a protected path or Hard rule; code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
 | `Stop` | Blocks ending the turn once if spec, tasks, audit, progress or validation changed after `handoff.md`. |
 | `SessionStart` (resume, compact) | Re-adds the `assess` summary as context, marked as context only. |
 
@@ -149,8 +149,9 @@ SDD treats that as a first-class case:
 - **Project context.** The first `/sdd` run in a repository with code maps it into
   `docs/sdd/project.md` (`templates/project.md`): architecture, conventions, the exact commands
   CI runs, **Protected paths** and **Hard rules**. Every stage of every feature reads it, and
-  every task brief carries its rules. The hook asks you before an edit under a protected path, and
-  before an edit removes or rewords a protected path or rule.
+  every task brief carries its rules. The hook asks you before an edit or a shell write (`>`,
+  `tee`, `sed -i`, `cp`, `mv`, `rm`, `git checkout --`) under a protected path, and before an
+  edit removes or rewords a protected path or rule.
 - **Impact.** The spec gets an `## Impact` section: what the change touches, who depends on it,
   and what must not break, each as a regression criterion (`AC-R1`). `assess` warns while it's
   missing; the spec reviewer searches for callers the spec missed.
@@ -162,6 +163,15 @@ SDD treats that as a first-class case:
   characterization test that must *pass* on today's code. It refuses if production code has already
   changed. `done` re-runs it, so the behavior holds through the change. A `**Pin:**` task
   (a refactor, marked in the plan you approve) may change production code on a pin instead of a RED.
+- **What counts as existing code.** Source files (about 60 extensions), plus project manifests
+  (`package.json`, `pyproject.toml`, `go.mod`, `pom.xml`, `*.csproj`, `Dockerfile`, `Makefile`,
+  Terraform and others), outside `docs/sdd/`. With git, these are the tracked and untracked
+  files git doesn't ignore. Without git, `assess` walks the folder and skips dependency and
+  build folders. Paths written Windows-style (`src\app.py`) are matched like `src/app.py`.
+- **A brand-new project** needs none of this at first: `start` records the baseline as `none`,
+  and nothing asks for a project map. When its first feature is done, `assess` reminds you to
+  write `docs/sdd/project.md` while the choices are fresh, because the next feature lands in
+  existing code. Writing it doesn't make the finished feature's validation stale.
 
 ## Multi-agent runs and loop budgets
 

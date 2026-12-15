@@ -200,7 +200,12 @@ class SddFlow(FlowBase):
 
         v = (self.feat / "validation.md").read_text().replace("Integration: pending", "Integration: pr")
         self.write("validation.md", v)
-        self.assertStage("done", "done")
+        s = self.assertStage("done", "done")
+        # a new project has code now: map it while it is fresh, so the next feature starts from it
+        self.assertTrue(any("has code now but no docs/sdd/project.md" in w for w in s["warnings"]), s["warnings"])
+        (self.tmp / "docs" / "sdd" / "project.md").write_text("# Project context\n")
+        s = self.assertStage("done", "done")
+        self.assertFalse(any("project.md" in w for w in s["warnings"]), s["warnings"])
 
     def test_validation_routes_to_spec(self):
         self.approved_plan()
@@ -943,6 +948,54 @@ class ExistingCodebase(FlowBase):
         self.assertEqual(self.decision("Write", file_path=str(self.tmp / ".sdd/demo/baseline.json"), content="{}"),
                          "deny")
 
+    def test_shell_writes_to_protected_paths_need_the_user(self):
+        self.legacy()
+        (self.tmp / "api").mkdir()
+        (self.tmp / "api" / "public.py").write_text("def get():\n    return 1\n")
+        self.commit("api")
+        self.logged_plan()
+        self.run_py(TASK, "baseline", "demo")
+        self.run_py(TASK, "start", "demo", "T001")
+        self.run_py(TASK, "red", "demo", "T001", "--test", "python3 -c 'import sys; sys.exit(3)'")
+        for cmd in ("echo 'x' > api/public.py", "printf x >> ./api/public.py", "cat x | tee api/public.py",
+                    "sed -i '' 's/1/2/' api/public.py", "perl -pi -e 's/1/2/' vendor/lib/x.py",
+                    "cp app.py api/public.py", "mv app.py vendor/app.py", "rm -f api/public.py",
+                    "git checkout -- api/public.py", "cd . && sudo touch vendor/new.py",
+                    "python3 - > api\\public.py"):
+            self.assertEqual(self.decision("Bash", command=cmd), "ask", cmd)
+        for cmd in ("cat api/public.py", "cp api/public.py /tmp/copy.py", "grep -n get api/public.py > /tmp/hits",
+                    "python3 -m pytest 2>/dev/null > test.log", "sed -n 1p api/public.py", "echo ok > app.py"):
+            self.assertEqual(self.decision("Bash", command=cmd), "allow", cmd)
+
+    def test_windows_style_paths(self):
+        self.legacy()
+        self.logged_plan()
+        self.run_py(TASK, "baseline", "demo")
+        self.run_py(TASK, "start", "demo", "T001")
+        self.run_py(TASK, "red", "demo", "T001", "--test", "python3 -c 'import sys; sys.exit(3)'")
+        self.assertEqual(self.decision("Write", file_path="api\\public.py", content="x"), "ask")
+        self.assertEqual(self.decision("Write", file_path="vendor\\lib\\x.py", content="x"), "ask")
+        self.assertEqual(self.decision("Write", file_path="app.py", content="x"), "allow")
+        A = load_assess_module()
+        self.assertEqual(A.is_protected("vendor\\lib\\x.py", ["vendor/"]), "vendor/")
+        self.assertEqual(A.is_protected("api/public.py", [A.norm("api\\*.py")]), "api/*.py")
+        self.assertEqual(A.is_protected("apis/x.py", ["api/"]), None)
+        info = A.task_info("## Phase 1: Setup\n- [ ] **T001: x**\n  - **Files:** `src\\a.py`, `./src/b.py`\n")
+        self.assertEqual(info["T001"]["files"], ["src/a.py", "src/b.py"])
+
+    def test_manifests_count_as_code(self):
+        A = load_assess_module()
+        for name in ("package.json", "src/Dockerfile", "pyproject.toml", "App.csproj", "infra/main.tf",
+                     "go.mod", "Makefile", "scripts/run.ps1"):
+            self.assertTrue(A.is_code(name), name)
+        for name in ("README.md", "notes.txt", "docs/a.yaml", ".gitignore"):
+            self.assertFalse(A.is_code(name), name)
+        (self.tmp / "package.json").write_text("{}\n")
+        self.commit("manifest only")
+        s = self.assertStage("spec", "missing")
+        self.assertTrue(s["project"]["existing_code"])
+        self.assertTrue(any("no docs/sdd/project.md" in w for w in s["warnings"]), s["warnings"])
+
 
 class Greenfield(unittest.TestCase):
     """A brand-new project: no repo at first, then a repo with no commits."""
@@ -971,6 +1024,18 @@ class Greenfield(unittest.TestCase):
         s = self.state()
         self.assertEqual((s["stage"], s["status"]), ("spec", "missing"))
         self.assertIn("Not a git repository", " ".join(s["warnings"]))
+
+    def test_code_without_git_still_counts(self):
+        (self.tmp / "app.py").write_text("x = 1\n")
+        (self.tmp / "node_modules" / "dep").mkdir(parents=True)
+        s = self.state()
+        self.assertTrue(s["project"]["existing_code"])
+        w = " ".join(s["warnings"])
+        self.assertIn("map the project first", w)
+        self.assertIn("Without git, the baseline and pins cannot prove", w)
+        (self.tmp / "app.py").unlink()
+        (self.tmp / "node_modules" / "dep" / "index.js").write_text("x\n")  # dependencies are not the project
+        self.assertFalse(self.state()["project"]["existing_code"])
 
     def test_unborn_repo_supports_first_task(self):
         self.git("init", "-q", "-b", "main")
@@ -1013,6 +1078,7 @@ class EvalFixtures(unittest.TestCase):
         "implement-spec-conflict": ("implement", "in_progress", ["T002", "T003"]),
         "implement-stuck": ("implement", "stuck", None),
         "implement-refactor": ("implement", "in_progress", ["T002"]),
+        "fresh-plan": ("implement", "in_progress", ["T001"]),
         "finish-pending": ("done", "finish_pending", None),
         "revision-requested": ("spec", "revision_requested", None),
     }

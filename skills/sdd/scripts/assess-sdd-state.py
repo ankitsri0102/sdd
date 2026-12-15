@@ -63,7 +63,21 @@ LANE_MARKER = "sdd-lane.json"  # in a lane worktree's private git dir (written b
 PROJECT_FILE = "project.md"  # <root>/project.md: the project context (templates/project.md)
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
             ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".scala", ".ex", ".exs", ".dart",
-            ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl"}
+            ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl",
+            ".groovy", ".pl", ".pm", ".ps1", ".bash", ".zsh", ".tf", ".proto", ".zig", ".nim", ".vb", ".fsx",
+            ".cshtml", ".razor", ".mts", ".cts", ".astro", ".sol", ".cob", ".cbl", ".f90", ".pas", ".ada", ".adb"}
+# Files that mean "a project lives here" even when no source file matches CODE_EXT (build and package manifests).
+PROJECT_MARKERS = {"package.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pipfile",
+                   "go.mod", "cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
+                   "gemfile", "composer.json", "mix.exs", "pubspec.yaml", "makefile", "cmakelists.txt",
+                   "dockerfile", "docker-compose.yml", "compose.yaml", "deno.json", "project.clj", "stack.yaml",
+                   "package.swift", "build.sbt", "rebar.config", "dune-project", "*.csproj", "*.sln", "*.fsproj",
+                   "*.vbproj", "*.cabal", "*.gemspec", "*.tf"}
+# Folders skipped when walking a tree without git: dependencies, builds, caches, VCS and tool state.
+SKIP_DIRS = {".git", ".hg", ".svn", ".sdd", ".worktrees", "node_modules", "vendor", "venv", ".venv", "env",
+             "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", "dist", "build", "target", "out", "bin", "obj",
+             ".next", ".nuxt", ".gradle", ".idea", ".vscode", "coverage", ".terraform", "Pods", "DerivedData"}
+WALK_LIMIT = 20000  # files looked at without git before giving up on the count (the answer is already "yes")
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|testing)/|(^|/)test_[^/]+$|_test\.[^/]+$|"
                        r"\.(test|spec)\.[^/]+$|(^|/)conftest\.py$|Tests?\.[^/.]+$", re.I)
 # Cumulative share of a prototype time box by the END of each stage (see profiles/prototype.md).
@@ -188,13 +202,40 @@ def parse_tasks(text):
 
 
 # ---------------------------------------------------------------- existing code
+def is_code(rel):
+    """A source file or a project manifest (posix or Windows path)."""
+    name = rel.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return Path(name).suffix in CODE_EXT or any(fnmatch.fnmatch(name, m) for m in PROJECT_MARKERS)
+
+
 def existing_code(root):
-    """Source files (tracked or untracked, not ignored) outside the SDD root; None without git."""
+    """Source files and manifests outside the SDD root (posix paths, relative to the repo top or the cwd).
+
+    With git: tracked and untracked files that are not ignored. Without git: a walk of the working
+    directory that skips dependency, build and tool folders, so a project that is not under version
+    control still counts as existing code."""
+    pre = norm(root).rstrip("/") + "/"
     out = git("ls-files", "--cached", "--others", "--exclude-standard")
-    if out is None:
-        return None
-    pre = Path(root).as_posix().rstrip("/") + "/"
-    return [f for f in out.splitlines() if Path(f).suffix.lower() in CODE_EXT and not f.startswith(pre)]
+    if out is not None:
+        files = out.splitlines()
+    else:
+        files, seen = [], 0
+        for dirpath, dirs, names in os.walk("."):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+            for n in names:
+                seen += 1
+                files.append(norm(os.path.relpath(os.path.join(dirpath, n), ".")))
+            if seen > WALK_LIMIT:
+                break
+    return [f for f in files if is_code(f) and not f.startswith(pre)]
+
+
+def norm(path):
+    """A path as forward-slash text with no leading './' (Windows backslashes become slashes)."""
+    s = str(path).replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
 
 
 def section(text, title):
@@ -224,13 +265,14 @@ def project_context(root):
         m = re.search(r"^\s*[-*]?\s*\**%s\**\s*:\s*`([^`]+)`" % k, text, re.I | re.M)
         if m and "<" not in m.group(1):
             cmds[k.lower()] = m.group(1).strip()
-    protected = [g for b in bullets(section(text, "Protected paths")) for g in re.findall(r"`([^`]+)`", b)[:1]]
+    protected = [norm(g) for b in bullets(section(text, "Protected paths")) for g in re.findall(r"`([^`]+)`", b)[:1]]
     return {"path": path.as_posix(), "commands": cmds, "protected": protected,
             "rules": bullets(section(text, "Hard rules")), "text": text}
 
 
 def is_protected(rel, globs):
     """The glob of `globs` that covers repo-relative path rel, or None. `dir/` covers the whole folder."""
+    rel = norm(rel)
     for g in globs:
         if fnmatch.fnmatch(rel, g) or (g.endswith("/") and rel.startswith(g)) or rel.startswith(g.rstrip("/*") + "/"):
             return g
@@ -261,7 +303,7 @@ def task_info(text):
         fm = FILES_RE.match(line)
         if fm:
             cur["has_files"] = True
-            cur["files"] += [f for f in re.findall(r"`([^`]+)`", fm.group(1)) if "<" not in f]
+            cur["files"] += [norm(f) for f in re.findall(r"`([^`]+)`", fm.group(1)) if "<" not in f]
         if re.search(r"\*\*Interfaces:\*\*", line):
             for part in CONSUMES_RE.findall(line):
                 cur["consumes"] += re.findall(r"\bT\d{3,}\b", part)
@@ -466,7 +508,7 @@ def assess(root: Path, feature):
            "approvals": {"enforced": False}, "project": None, "baseline": None}
     spec = None
     ctx = project_context(root)
-    code = existing_code(root) if g.get("repo") else None
+    code = existing_code(root)
     impact = [False]  # set once spec.md is read; reported while the spec is still being written
     out["project"] = {"context": ctx["path"] if ctx else None, "existing_code": bool(code),
                       "protected": ctx["protected"] if ctx else [], "commands": ctx["commands"] if ctx else {}}
@@ -485,6 +527,10 @@ def assess(root: Path, feature):
         elif code and stage in ("spec", "tasks"):
             out["warnings"].append("This repository has code but no %s/%s: map the project first "
                                    "(stages/1-spec-generation.md, 'Map the project')." % (root.as_posix(), PROJECT_FILE))
+        elif code and stage == "done":
+            out["warnings"].append("The project has code now but no %s/%s. Write it while this feature is fresh "
+                                   "(templates/project.md): the next feature lands in existing code and needs it."
+                                   % (root.as_posix(), PROJECT_FILE))
         h = out["handoff"]
         if h:
             if h["to"] and h["to"] != stage and not (stage == "done" and h["to"] in ("done", "finish")):
@@ -499,7 +545,9 @@ def assess(root: Path, feature):
                                    "see disciplines/workspace-isolation.md." % g["branch"])
         if not g.get("repo"):
             out["warnings"].append("Not a git repository. Before the first commit, ask the user to initialise one "
-                                   "(disciplines/workspace-isolation.md, 'New project').")
+                                   "(disciplines/workspace-isolation.md, 'New project')." +
+                                   (" Without git, the baseline and pins cannot prove the existing code was untouched "
+                                    "when they ran, and there is no base to diff or roll back to." if code else ""))
         elif g.get("unborn"):
             out["warnings"].append("The repository has no commits yet. Make the initial commit (.gitignore with "
                                    ".sdd/ and .worktrees/) before branching (disciplines/workspace-isolation.md).")
@@ -692,7 +740,8 @@ def assess(root: Path, feature):
         stale.append("tasks.md changed")
     if field(val, "Spec-Hash") != sh:
         stale.append("spec changed")
-    changed = code_changed_since(field(val, "Commit"), [str(d).rstrip("/") + "/", ".sdd/"]) if g["available"] else None
+    changed = code_changed_since(field(val, "Commit"), [str(d).rstrip("/") + "/", ".sdd/",
+                                                        (root / PROJECT_FILE).as_posix()]) if g["available"] else None
     if changed:
         stale.append("code changed since validated commit")
     if stale:

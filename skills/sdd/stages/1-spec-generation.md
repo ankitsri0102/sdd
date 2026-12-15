@@ -58,7 +58,7 @@ Write `docs/sdd/project.md` from `templates/project.md`, **from the code, not fr
    teams own) and **Hard rules** (API stability, data compatibility, compliance) from what you
    found. Then ask the user, one question: "Here is what I'd protect and the rules I'd keep;
    anything to add or remove?" These are theirs. The SDD hook asks before anyone edits a
-   protected path, and before an edit removes or rewords a rule.
+   protected path (with the editor or from the shell), and before an edit removes or rewords a rule.
 6. Stamp `Mapped-At:` with the commit (`assess-sdd-state.py --stamp`) and commit
    `docs(sdd): map the project`.
 
