@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""sdd-hook — Claude Code hooks that turn SDD's Iron Laws into harness rules.
+"""sdd-hook — agent hooks that turn SDD's Iron Laws into harness rules.
 
-Python 3.8+ stdlib only. Wired up by hooks/hooks.json at the plugin root:
+Python 3.8+ stdlib only. Wired up by hooks/hooks.json at the plugin root for Claude Code, and by
+sdd-install.py for other agents, each with `--agent <name>` (claude, copilot, cursor, codex, gemini,
+devin) so the script reads that agent's event JSON and answers in its format. Below, the Claude
+Code event names; agents/ADAPTERS maps the others.
 
   sdd-hook.py prompt    UserPromptSubmit  When the user's own message approves, log the current Spec-Hash
                                           (features in the spec stage), Tasks-Hash (audited plans),
@@ -23,6 +26,9 @@ The hooks do nothing unless the repository has an SDD root (docs/sdd, or SDD_ROO
 feature that is not done, or the user invoked /sdd in this session (.sdd/run.json; saying "leave
 sdd" clears it): then code edits wait for an approved plan. SDD_GUARD=off turns off pretool and stop; approvals are still logged.
 An internal error fails open (the tool call is allowed) and is reported on stderr.
+
+Agents with no "ask the user" answer (all but Claude Code and Cursor) get a denial that tells the agent to
+ask; the user's next yes/approve message lets that exact call through once (.sdd/asks.json).
 
 These rules raise the cost of skipping a step; they are not a sandbox. A determined agent can
 still write files through an interpreter. Reviewers see the RED evidence in every review package.
@@ -52,7 +58,7 @@ def run_path():
 RUN_MAX_AGE = 12 * 3600                   # when the agent sends no session id
 
 EVIDENCE_NAMES = {"approvals.jsonl", "red.json", "red.log", "evidence.json", "tests.log", "loop.json", "lane.json",
-                  "pin.json", "pin.log", "baseline.json", "baseline.log"}
+                  "pin.json", "pin.log", "baseline.json", "baseline.log", "asks.json"}
 CHECKED_BOX = re.compile(r"^\s*-\s*\[[xX-]\]\s+\**\s*(T\d{3,})\b", re.M)
 
 APPROVE_WORDS = r"(approved?|lgtm|looks good|go ahead|ship it|sounds good)"
@@ -63,7 +69,7 @@ INVOKE = re.compile(r"^\s*/(?:[\w-]+:)?sdd\b|\brun sdd\b", re.I)
 LEAVE = re.compile(r"\b(leave|exit|quit|stop|drop|skip|without|no)\s+(the\s+)?/?sdd\b", re.I)
 
 PROTECTED = (r"\S*(?:approvals\.jsonl|red\.(?:json|log)|evidence\.json|tests\.log|loop\.json|lane\.json|"
-             r"pin\.(?:json|log)|baseline\.(?:json|log))")
+             r"pin\.(?:json|log)|baseline\.(?:json|log)|asks\.json)")
 PROTECTED_CMD = re.compile(PROTECTED)
 # Per command segment: does it write a protected file (not merely read one)?
 WRITES_PROTECTED = [
@@ -103,6 +109,68 @@ def load_assess():
 
 A = load_assess()
 CODE_EXT, TEST_PATH = A.CODE_EXT, A.TEST_PATH
+_ad = importlib.util.spec_from_file_location("sdd_agents", HERE / "sdd_agents.py")
+AD = importlib.util.module_from_spec(_ad)
+_ad.loader.exec_module(AD)
+OUT = AD.Output("claude", "pretool")
+CALL = {"key": "", "what": ""}  # the tool call being guarded (for asks on agents without a native ask)
+
+
+# ---------------------------------------------------------------- asks (agents without a native "ask")
+ASK_TTL = 3600
+YES = re.compile(r"^\W*(yes|yep|yeah|y|ok|okay|sure|do it|proceed|confirmed?|allowed?|%s)\b" % APPROVE_WORDS, re.I)
+
+
+def asks_path():
+    return A.work_root() / "asks.json"
+
+
+def _asks():
+    try:
+        return json.loads(asks_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_asks(asks):
+    now = dt.datetime.now().timestamp()
+    asks = {k: v for k, v in asks.items() if now - v.get("time", 0) < ASK_TTL}
+    asks_path().parent.mkdir(parents=True, exist_ok=True)
+    asks_path().write_text(json.dumps(asks, indent=1) + "\n", encoding="utf-8")
+
+
+def pend_ask(key, what, reason):
+    asks = _asks()
+    asks[key] = {"what": what, "reason": reason[:200], "time": dt.datetime.now().timestamp(), "granted": False}
+    _save_asks(asks)
+
+
+def grant_used(key):
+    """True (and the grant is spent) when the user said yes to this exact call after it was asked."""
+    asks = _asks()
+    a = asks.get(key)
+    if not a or not a.get("granted") or dt.datetime.now().timestamp() - a.get("time", 0) > ASK_TTL:
+        return False
+    del asks[key]
+    _save_asks(asks)
+    return True
+
+
+def grant_asks(prompt):
+    """The user's own message answers the agent's pending question: a yes grants each pending ask once."""
+    asks = _asks()
+    pending = [k for k, v in asks.items() if not v.get("granted")]
+    if not pending:
+        return
+    if YES.search(prompt) and not NEGATED.search(prompt) and not re.match(r"^\W*no\b", prompt, re.I):
+        for k in pending:
+            asks[k]["granted"] = True
+        OUT.context("SDD hook: the user allowed %s. Retry it once, exactly as before."
+                    % "; ".join(asks[k]["what"] for k in pending))
+    else:
+        for k in pending:
+            del asks[k]
+    _save_asks(asks)
 
 
 class Repo:
@@ -205,6 +273,7 @@ def track_run(data):
 
 def on_prompt(repo, data):
     track_run(data)
+    grant_asks(data.get("prompt") or "")
     if not repo.root.is_dir():
         return
     repo.ensure_approval_log()
@@ -244,14 +313,19 @@ def on_prompt(repo, data):
             f.write(json.dumps(entry) + "\n")
         logged.append("roadmap (Roadmap-Hash %s)" % rm["hash"])
     if logged:
-        print("SDD hook: recorded the user's approval of the %s in .sdd/approvals.jsonl. If the user meant to "
+        OUT.context("SDD hook: recorded the user's approval of the %s in .sdd/approvals.jsonl. If the user meant to "
               "approve, stamp it as the stage describes; otherwise ignore this." % "; ".join(logged))
 
 
 # ---------------------------------------------------------------- PreToolUse
 def decide(decision, reason):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
-                                             "permissionDecisionReason": "SDD guard: " + reason}}))
+    if decision == "ask" and not OUT.native_ask:
+        if grant_used(CALL["key"]):
+            return True  # the user said yes to this exact call: allow it, once
+        pend_ask(CALL["key"], CALL["what"], reason)
+        decision, reason = "deny", (reason + " STOP and ask the user for an explicit OK, naming this action. When "
+                                    "they answer yes, retry the exact same call once; it will be let through.")
+    OUT.tool(decision, "SDD guard: " + reason)
     return True
 
 
@@ -513,7 +587,7 @@ ARTIFACTS = ("spec.md", "tasks.md", "audit.md", "progress.md", "validation.md")
 
 
 def on_stop(repo, data):
-    if data.get("stop_hook_active"):
+    if data.get("stop_hook_active") or data.get("loop_count"):
         return
     stale = []
     for s in repo.active():
@@ -526,44 +600,62 @@ def on_stop(repo, data):
         if not h.exists() or max(times) > h.stat().st_mtime + 1:
             stale.append(s["feature"])
     if stale:
-        print(json.dumps({"decision": "block", "reason":
+        OUT.block_stop(
               "SDD: artifacts of %s changed after handoff.md was written. If SDD work happened this turn, update "
               "handoff.md (protocols/handoff.md), re-run assess-sdd-state.py, and commit the artifacts, even "
               "when stopping at a gate. Then end by repeating, in full, any question or approval request you "
               "had for the user: your last message is the one they act on. If no SDD work happened, say so and "
-              "stop." % ", ".join(stale)}))
+              "stop." % ", ".join(stale))
 
 
 # ---------------------------------------------------------------- SessionStart
 def on_session(repo, data):
     repo.ensure_approval_log()
     active = repo.active()
-    if not active:
+    if not active or (OUT.agent != "claude" and data.get("source") in ("startup", "new", "clear")):
         return
-    print("SDD state of this repository, re-read after %s. This is context only: don't start or continue the "
-          "/sdd workflow unless the user asks.\n" % (data.get("source") or "a restart"))
-    print("\n\n".join(A.render_text(s) for s in active[:3]))
+    OUT.context("SDD state of this repository, re-read after %s. This is context only: don't start or continue the "
+                "/sdd workflow unless the user asks.\n\n" % (data.get("source") or "a restart")
+                + "\n\n".join(A.render_text(s) for s in active[:3]))
 
 
 EVENTS = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop, "session": on_session}
 
 
+def on_pretool_any(repo, data):
+    """Run the guards on each file or command the agent's tool call touches; the first decision wins."""
+    for tool, inp in AD.tool_calls(data.get("tool_name"), data.get("tool_input")):
+        CALL.update(key=AD.call_key(tool, inp), what=AD.call_what(tool, inp))
+        if on_pretool(repo, dict(data, tool_name=tool, tool_input=inp)):
+            return True
+    return False
+
+
 def main(argv):
-    if len(argv) != 1 or argv[0] not in EVENTS:
-        print("usage: sdd-hook.py %s  (hook JSON on stdin)" % "|".join(EVENTS), file=sys.stderr)
+    global OUT
+    argv = list(argv)
+    agent = os.environ.get("SDD_AGENT", "claude")
+    if len(argv) == 3 and argv[0] == "--agent":
+        agent, argv = argv[1], argv[2:]
+    if len(argv) != 1 or argv[0] not in EVENTS or agent not in AD.AGENTS:
+        print("usage: sdd-hook.py [--agent %s] %s  (hook JSON on stdin)" % ("|".join(AD.AGENTS), "|".join(EVENTS)),
+              file=sys.stderr)
         return 2
     event = argv[0]
+    OUT = AD.Output(agent, event)
     try:
-        data = json.loads(sys.stdin.read() or "{}")
+        data = AD.normalize(json.loads(sys.stdin.read() or "{}"))
         if os.environ.get("SDD_GUARD", "").lower() == "off" and event in ("pretool", "stop"):
             return 0
         repo = Repo(data)
         if repo.enabled():
-            EVENTS[event](repo, data)
+            (on_pretool_any if event == "pretool" else EVENTS[event])(repo, data)
         elif event == "prompt":
             track_run(data)
     except Exception as e:  # fail open: a broken guard must not block all work
+        OUT.clear()
         print("sdd-hook %s: internal error, allowing: %s: %s" % (event, type(e).__name__, e), file=sys.stderr)
+    OUT.flush()
     return 0
 
 

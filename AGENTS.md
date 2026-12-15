@@ -1,7 +1,9 @@
 # SDD for any AI agent
 
-This workflow is plain Markdown plus two stdlib Python scripts, so any coding agent (Codex,
-Cursor, Gemini CLI, Aider, or a custom agent) can follow it. Claude Code loads it as the
+This workflow is plain Markdown plus stdlib Python scripts, so any coding agent (Copilot, Codex,
+Cursor, Gemini CLI, Devin, Aider, or a custom agent) can follow it. To install it into another
+repository for those agents, skill, `/sdd` command and hooks included, run
+`python3 skills/sdd/scripts/sdd-install.py <repo> --agent <copilot|cursor|codex|gemini|devin|all>`. Claude Code loads it as the
 `/sdd` skill. Other agents should treat the phrase **"run sdd"** (or `/sdd`) the same way.
 
 ## Entry point
@@ -52,8 +54,10 @@ When the user asks to "run sdd" or types `/sdd …`:
 ## Guardrail hooks
 
 Claude Code enforces the rules above with `hooks/hooks.json` → `skills/sdd/scripts/sdd-hook.py`.
-Other agents can wire the same script to their own hook system. It reads the event as JSON on
-stdin (`prompt`, `tool_name`, `tool_input`, `cwd`) and is called as
-`sdd-hook.py prompt|pretool|stop|session`. If your agent has no hooks, the rules still hold;
-you are the one enforcing them.
+`sdd-install.py` wires the same script into Copilot, Cursor, Codex, Gemini CLI and Devin, called as
+`sdd-hook.py --agent <name> prompt|pretool|stop|session` with the agent's event JSON on stdin
+(`scripts/sdd_agents.py` maps the formats). For another agent, pass the Claude Code shape
+(`prompt`, `tool_name`, `tool_input`, `cwd`) and read the Claude Code answer. When a hook denies
+a call saying the user must OK it, ask the user; after they say yes, retry the same call once.
+If your agent has no hooks, the rules still hold; you are the one enforcing them.
 - Never edit `spec.md` during implementation. Route back through the handoff instead.
