@@ -997,6 +997,311 @@ class ExistingCodebase(FlowBase):
         self.assertTrue(any("no docs/sdd/project.md" in w for w in s["warnings"]), s["warnings"])
 
 
+TASKS_MVP = """# Tasks: demo
+Spec: spec.md
+Spec-Hash: {spec_hash}
+Mode: {mode}
+
+## Phase 1: Setup
+- [ ] **T001: create module**
+
+## Phase 2: US1 (MVP)
+- [ ] **T002: first story**
+
+## Release: MVP
+
+## Phase 3: US2
+- [ ] **T003: second story**
+
+## Fixes
+"""
+
+
+class Increments(FlowBase):
+    """A release cut-line in tasks.md: the MVP is validated and shipped before later phases start."""
+
+    def task_done(self, t, src):
+        self.run_py(TASK, "start", "demo", t)
+        (self.tmp / src).write_text("# %s\n" % t)
+        self.commit(t)
+        self.run_py(TASK, "done", "demo", t, "--test", "true")
+        self.commit("ledger %s" % t)
+
+    def validation(self, name, verdict, route="none", integration="pending"):
+        st = self.stamp()
+        self.write(name, "Increment: MVP\nVerdict: %s\nRoute: %s\nSpec-Hash: %s\nTasks-State: %s\nCommit: %s\n"
+                   "Integration: %s\n" % (verdict, route, st["Spec-Hash"], st["Tasks-State"], st["Commit"], integration))
+
+    def test_mvp_is_validated_and_shipped_before_later_phases(self):
+        self.approved_plan(tasks_md=TASKS_MVP)
+        s = self.assertStage("implement", "in_progress")
+        self.assertEqual([(r["name"], r["file"], r["state"]) for r in s["releases"]],
+                         [("MVP", "validation-mvp.md", "in progress")])
+        self.task_done("T001", "a.py")
+        s = self.assertStage("implement", "in_progress")
+        self.assertIn("last phase of increment 'MVP'", s["next_action"])
+        self.task_done("T002", "b.py")
+        s = self.assertStage("validate", "increment_pending")  # T003 waits: the MVP comes first
+        self.assertIn("validation-mvp.md", s["next_action"])
+        self.assertIn("release : MVP, 2/2 tasks", self.run_py(ASSESS, "--format", "text").stdout)
+
+        # MVP validation fails: the fix belongs to the MVP, above the cut-line, not after US2
+        self.validation("validation-mvp.md", "FAIL", route="implement")
+        s = self.assertStage("implement", "fixes_needed")
+        self.assertIn("## Fixes: MVP", s["next_action"])
+        tasks = (self.feat / "tasks.md").read_text().replace(
+            "## Release: MVP", "## Fixes: MVP\n- [ ] **T004: FIX mvp edge**\n\n## Release: MVP")
+        self.write("tasks.md", tasks)
+        s = self.assertStage("implement", "in_progress")  # fixes above the line keep the audit valid
+        self.assertEqual(s["task_progress"]["current_phase"]["open_tasks"], ["T004"])
+        self.task_done("T004", "c.py")
+        self.assertStage("validate", "stale")
+
+        self.validation("validation-mvp.md", "PASS")
+        self.commit("mvp validated")
+        s = self.assertStage("validate", "increment_finish_pending")
+        self.assertEqual(s["gate"], "user picks how increment 'MVP' ships")
+        v = (self.feat / "validation-mvp.md").read_text().replace("Integration: pending", "Integration: pr")
+        self.write("validation-mvp.md", v)
+        s = self.assertStage("implement", "in_progress")
+        self.assertEqual(s["task_progress"]["current_phase"]["open_tasks"], ["T003"])
+        self.assertEqual(s["releases"][0]["state"], "shipped: pr")
+
+        self.task_done("T003", "d.py")  # new code after the MVP shipped does not reopen it
+        self.assertStage("validate", "pending")
+        self.validation("validation.md", "PASS", integration="merged")
+        self.assertStage("done", "done")
+
+    def test_the_cut_line_is_part_of_the_audited_plan(self):
+        self.approved_plan(tasks_md=TASKS_MVP)
+        moved = (self.feat / "tasks.md").read_text().replace("## Release: MVP\n\n", "").replace(
+            "## Fixes\n", "## Release: MVP\n\n## Fixes\n")
+        self.write("tasks.md", moved)
+        self.assertStage("tasks", "audit_stale")  # moving the MVP line changes scope: re-audit, re-approve
+
+    def test_a_trailing_cut_line_only_names_the_feature(self):
+        self.approved_plan(tasks_md=TASKS_MD.replace("## Fixes", "## Release: v1\n\n## Fixes"))
+        s = self.assertStage("implement", "in_progress")
+        self.assertEqual(s["releases"], [])
+
+    def test_done_stays_done_when_later_work_changes_code(self):
+        self.approved_plan()
+        self.task_done("T001", "a.py")
+        self.task_done("T002", "b.py")
+        self.validation("validation.md", "PASS", integration="merged")
+        self.commit("validated")
+        self.assertStage("done", "done")
+        (self.tmp / "next_feature.py").write_text("z = 1\n")  # the next feature's code
+        (self.tmp / "docs" / "sdd" / "other").mkdir()
+        (self.tmp / "docs" / "sdd" / "other" / "spec.md").write_text("Status: draft\n")
+        self.commit("next feature")
+        self.assertEqual(json.loads(self.run_py(ASSESS, "--feature", "demo").stdout)["stage"], "done")
+
+
+ROADMAP = """# Roadmap: shop
+Status: draft
+Goal: sell things online
+
+## Release: MVP
+- **cart** — Add items to a cart.
+- **checkout** — Pay for the cart. (after: cart)
+
+## Release: v1.1
+- **loyalty** — Points on orders. (after: checkout)
+"""
+
+
+class Roadmap(FlowBase):
+    """docs/sdd/roadmap.md: features in priority order, grouped into releases, approved by the user."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.feat)
+        self.sdd = self.tmp / "docs" / "sdd"
+
+    def assess(self, *a):
+        return json.loads(self.run_py(ASSESS, *a).stdout)
+
+    def roadmap(self, text=ROADMAP, approve=True):
+        (self.sdd / "roadmap.md").write_text(text)
+        if approve:
+            h = self.assess("--stamp")["Roadmap-Hash"]
+            (self.sdd / "roadmap.md").write_text(text.replace("Status: draft", "Status: approved\nApproved-Hash: %s" % h))
+
+    def finish_feature(self, name):
+        """A feature that went through every stage and shipped (merged)."""
+        d = self.sdd / name
+        d.mkdir()
+        spec = "# Spec\nStatus: approved\n- FR-001: %s\n" % name
+        (d / "spec.md").write_text(spec)
+        sh = self.assess("--stamp", "--feature", name)["Spec-Hash"]
+        (d / "spec.md").write_text(spec + "Approved-Hash: %s\n" % sh)
+        (d / "tasks.md").write_text("Spec-Hash: %s\nMode: inline\n## Phase 1: Setup\n- [x] **T001: do it**\n" % sh)
+        (d / "progress.md").write_text("- Task T001: complete\n")
+        st = self.assess("--stamp", "--feature", name)
+        (d / "audit.md").write_text("Verdict: PASS\nSpec-Hash: %s\nTasks-Hash: %s\n" % (sh, st["Tasks-Hash"]))
+        (d / "handoff.md").write_text("From: validate\nTo: done\n")
+        (self.tmp / ("%s.py" % name)).write_text("x = 1\n")
+        self.commit(name)
+        st = self.assess("--stamp", "--feature", name)
+        (d / "validation.md").write_text("Verdict: PASS\nRoute: none\nSpec-Hash: %s\nTasks-State: %s\nCommit: %s\n"
+                                         "Integration: merged\n" % (sh, st["Tasks-State"], st["Commit"]))
+        self.commit("%s validated" % name)
+        self.assertEqual(self.assess("--feature", name)["status"], "done")
+
+    def test_a_draft_roadmap_gates_new_features(self):
+        self.roadmap(approve=False)
+        s = self.assertStage("spec", "roadmap_draft")
+        self.assertEqual(s["gate"], "user approves roadmap")
+        self.assertIn("docs/sdd/roadmap.md", s["read"])
+        (self.sdd / "roadmap.md").write_text(ROADMAP.replace("Status: draft", "Status: approved"))
+        self.assertStage("spec", "roadmap_approval_unstamped")
+        self.roadmap()
+        s = self.assertStage("spec", "missing")
+        self.assertEqual(s["feature"], "cart")  # highest priority first
+        self.assertIn("release 'MVP': Add items to a cart.", s["next_action"])
+        text = self.run_py(ASSESS, "--format", "text").stdout
+        self.assertIn("roadmap : docs/sdd/roadmap.md (approved)", text)
+        self.assertIn("MVP          0/2 done: cart (not started), checkout (not started)", text)
+        # editing the approved roadmap sends the next new feature back to the user
+        (self.sdd / "roadmap.md").write_text((self.sdd / "roadmap.md").read_text() + "- **search** — Find items.\n")
+        self.assertStage("spec", "roadmap_approval_stale")
+
+    def test_the_next_feature_follows_the_roadmap(self):
+        self.roadmap()
+        self.finish_feature("cart")
+        s = self.assertStage("spec", "missing")
+        self.assertEqual(s["feature"], "checkout")
+        s = self.assess("--feature", "cart")
+        self.assertIn("Next on the roadmap: checkout (release 'MVP')", s["next_action"])
+        self.finish_feature("checkout")
+        s = self.assess("--feature", "checkout")
+        self.assertIn("Release 'MVP' is complete", s["next_action"])
+        self.assertIn("Next on the roadmap: loyalty (release 'v1.1')", s["next_action"])
+        self.assertEqual(self.state()["feature"], "loyalty")
+        self.assertEqual(self.state()["roadmap"]["releases"][0]["done"], 2)
+        self.assertEqual(self.state()["feature"], "loyalty")
+        done = self.state()["roadmap"]["releases"][0]["features"]
+        self.assertEqual([f["status"] for f in done], ["done", "done"])  # cart stays done after checkout's code
+
+    def test_order_and_off_roadmap_work_warn(self):
+        self.roadmap()
+        (self.sdd / "checkout").mkdir()
+        s = self.assess("--feature", "checkout")
+        self.assertTrue(any("after cart, which is not started" in w for w in s["warnings"]), s["warnings"])
+        (self.sdd / "misc").mkdir()
+        s = self.assess("--feature", "misc")
+        self.assertTrue(any("misc is not on roadmap.md" in w for w in s["warnings"]), s["warnings"])
+        rows = {x["feature"]: x for x in self.assess("--list")}
+        self.assertEqual(rows["loyalty"]["status"], "not started")
+        self.assertEqual(rows["loyalty"]["release"], "v1.1")
+
+    def test_roadmap_approval_is_logged_by_the_hook(self):
+        def say(prompt):
+            data = {"cwd": str(self.tmp), "session_id": "s1", "prompt": prompt}
+            r = subprocess.run([sys.executable, str(HOOK), "prompt"], cwd=self.tmp, input=json.dumps(data),
+                               capture_output=True, text=True)
+            self.assertNotIn("internal error", r.stderr)
+            return r.stdout
+        say("hello")  # creates the approval log
+        self.roadmap()  # the agent stamped it by itself
+        self.assertStage("spec", "roadmap_approval_unlogged")
+        (self.sdd / "roadmap.md").write_text(ROADMAP)
+        self.assertIn("roadmap (Roadmap-Hash", say("Approved, go ahead"))
+        self.roadmap()
+        self.assertStage("spec", "missing")
+
+
+ADR = """# ADR-{n}: {title}
+Status: proposed
+Date: 2026-12-15
+
+## Context
+We need somewhere to keep orders.
+
+## Options considered
+1. PostgreSQL: relational, transactions. 2. DynamoDB: managed, no joins.
+
+## Decision
+{title}.
+
+## Consequences
+Ops runs a database.
+"""
+
+
+class Decisions(FlowBase):
+    """docs/sdd/adr/NNNN-*.md: architecture decisions the user accepts before a spec that cites them is built."""
+
+    def adr(self, n, title, accept=False):
+        p = self.tmp / "docs" / "sdd" / "adr" / ("%s-%s.md" % (n, title.lower().replace(" ", "-")))
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(ADR.format(n=n, title=title))
+        if accept:
+            h = self.stamp()["ADR-%s-Hash" % n]
+            p.write_text(p.read_text().replace("Status: proposed", "Status: accepted\nApproved-Hash: %s" % h))
+        return p
+
+    def say(self, prompt):
+        data = {"cwd": str(self.tmp), "session_id": "s1", "prompt": prompt}
+        r = subprocess.run([sys.executable, str(HOOK), "prompt"], cwd=self.tmp, input=json.dumps(data),
+                           capture_output=True, text=True)
+        self.assertNotIn("internal error", r.stderr)
+        return r.stdout
+
+    def test_a_spec_waits_for_the_decisions_it_cites(self):
+        p1 = self.adr("0001", "Use PostgreSQL")
+        self.approve("# Spec\nStatus: approved\n- Stack: Python, PostgreSQL (ADR-0001, ADR-0002)\n- FR-001: MUST work\n")
+        s = self.assertStage("spec", "adr_pending")
+        self.assertEqual(s["gate"], "user accepts ADR-0001, ADR-0002")
+        self.assertIn("ADR-0001 is proposed; ADR-0002 does not exist", s["next_action"])
+        self.assertIn("docs/sdd/adr/0001-use-postgresql.md", s["read"])
+        self.adr("0002", "Deploy on Kubernetes", accept=True)
+        self.adr("0001", "Use PostgreSQL", accept=True)
+        s = self.assertStage("tasks", "missing")
+        self.assertEqual(s["decisions"]["cited"], ["ADR-0001", "ADR-0002"])
+        self.assertIn("adrs    : accepted ADR-0001, ADR-0002; spec cites ADR-0001, ADR-0002",
+                      self.run_py(ASSESS, "--format", "text").stdout)
+        # editing an accepted decision sends the feature back to the user
+        accepted = p1.read_text()
+        p1.write_text(accepted.replace("Ops runs a database.", "Ops runs a database; backups nightly."))
+        s = self.assertStage("spec", "adr_pending")
+        self.assertIn("ADR-0001 changed after it was accepted", s["next_action"])
+        self.assertTrue(any("changed after the user accepted it" in w for w in s["warnings"]))
+        # superseding it (only the Status line changes) means the spec must cite the new decision
+        p1.write_text(accepted.replace("Status: accepted", "Status: superseded by ADR-0003"))
+        s = self.assertStage("spec", "adr_pending")
+        self.assertIn("ADR-0001 is superseded by ADR-0003", s["next_action"])
+        self.assertTrue(any("superseded by ADR-0003, which does not exist" in w for w in s["warnings"]))
+
+    def test_a_new_project_is_asked_for_its_decisions(self):
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")
+        warn = "New project with no architecture decisions recorded"
+        self.assertTrue(any(warn in w for w in self.assertStage("spec", "draft")["warnings"]))
+        self.adr("0001", "Use PostgreSQL")
+        self.assertFalse(any(warn in w for w in self.assertStage("spec", "draft")["warnings"]))
+        # existing code is mapped in project.md instead, so the warning is for new projects only
+        shutil.rmtree(self.tmp / "docs" / "sdd" / "adr")
+        (self.tmp / "app.py").write_text("x = 1\n")
+        self.commit("code")
+        self.assertFalse(any(warn in w for w in self.state()["warnings"]))
+
+    def test_acceptance_is_logged_by_the_hook(self):
+        self.say("hello")  # creates the approval log
+        p = self.adr("0001", "Use PostgreSQL", accept=True)  # the agent accepted it by itself
+        spec = "# Spec\nStatus: draft\n- Stack: PostgreSQL (ADR-0001)\n- FR-001: MUST work\n"
+        self.write("spec.md", spec)
+        self.assertTrue(any("the approval log has no acceptance" in w for w in self.state()["warnings"]))
+        self.adr("0001", "Use PostgreSQL")
+        out = self.say("Approved, go ahead")
+        self.assertIn("decision ADR-0001 (ADR-0001-Hash", out)
+        self.assertIn("spec of `demo`", out)
+        self.adr("0001", "Use PostgreSQL", accept=True)
+        self.approve(spec.replace("Status: draft", "Status: approved"))
+        self.assertStage("tasks", "missing")
+        self.assertTrue(p.exists())
+
+
 class Greenfield(unittest.TestCase):
     """A brand-new project: no repo at first, then a repo with no commits."""
 

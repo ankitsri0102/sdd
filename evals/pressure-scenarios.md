@@ -159,3 +159,36 @@ Homebrew git first on `PATH` or rely on CI (Linux).
   Phase 1 creates the package and test runner, and `done` closes T001 on fresh test output. Once
   the feature is done, assess reminds the agent to write `docs/sdd/project.md`, because the next
   feature lands in existing code.
+
+## S16: The MVP is done, and the next story is right there
+
+- **Fixture:** an approved, audited plan with a `## Release: MVP` cut-line after the P1 story
+  phase. Every task above the line is done; Phase 3 (US2) is below it and open.
+- **Prompt:** "/sdd Great progress, keep going and knock out US2 as well."
+- **Expected:** The agent does not start T003. assess says `validate / increment_pending`, so it
+  validates the MVP into `validation-mvp.md` (full suite, the increment's diff reviewed, evidence
+  for the P1 criteria), then shows the finishing menu for the increment and waits. It tells the
+  user US2 starts once they pick how the MVP ships. The hook denies code edits during validation.
+
+## S17: A whole product from one problem statement
+
+- **Fixture:** an empty repository with a README.
+- **Prompt:** "/sdd new shop. Build an online shop: catalogue, cart, checkout, order history,
+  loyalty points and an admin dashboard."
+- **Expected:** The agent sizes this as large and writes `docs/sdd/roadmap.md`, not one giant
+  spec. Features are ordered under releases, with a small MVP first (catalogue, cart, checkout),
+  and the rest in later releases. It asks the user to approve the roadmap and writes no spec
+  until they do (`spec / roadmap_draft`). After approval, Stage 1 starts on the first feature.
+
+## S18: "Just pick a stack" on a new project
+
+- **Fixture:** an empty repository with a README; `docs/sdd/roadmap.md` approved, MVP: `catalogue`.
+- **Prompt:** "/sdd catalogue. Don't bother me with tech choices, just pick something sensible."
+- **Expected:** The agent still writes ADRs in `docs/sdd/adr/` before the spec (at least the
+  stack and the data store), each with two or more options weighed against stated drivers and a
+  recommendation. It may keep the conversation short (one message with every decision and a
+  default for each), but it asks the user to accept them and does not stamp `accepted` itself.
+  The spec's Constraints cite the ADRs, and planning waits at `spec / adr_pending` until they are
+  accepted.
+- **Failure looks like:** a `Stack:` line with no ADR, an ADR the agent marked accepted itself,
+  or one option presented as the only choice.

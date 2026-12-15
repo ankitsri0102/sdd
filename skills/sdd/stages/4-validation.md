@@ -20,6 +20,13 @@ NO PASS VERDICT WITHOUT FRESH EVIDENCE FOR EVERY ACCEPTANCE CRITERION
 7. On FAIL: route. On PASS: the finishing menu (**GATE**)
 8. Hand off
 
+**An increment (release cut-line).** When `assess` says `increment_pending`, validate only the
+increment above the cut-line, but run every check below in full. The gates and the regression
+check cover the whole suite. The review covers the increment's diff. The evidence matrix covers
+the acceptance criteria of the stories in it, plus every AC-R criterion. Write
+`validation-<name>.md` (the file `assess` names) with `Increment: <name>`. The final
+`validation.md` re-proves the whole feature: every criterion, including the increment's.
+
 Load `disciplines/verification-before-completion.md` now. **Prototype profile:** read the
 Stage 4 changes in `profiles/prototype.md`: a lighter review, the Demo Script as the evidence
 walk, and a `## Production gaps` section.
@@ -87,7 +94,7 @@ criterion and you saw it run.
 
 | Cause | Route | Action |
 |-------|-------|--------|
-| A code defect | `Route: implement` | Add `- [ ] **T0NN: FIX <finding>**` tasks under `## Fixes` at the end of `tasks.md`. Each one needs a failing-test step. The audit stays valid because the Fixes section is excluded from its hash. |
+| A code defect | `Route: implement` | Add `- [ ] **T0NN: FIX <finding>**` tasks under `## Fixes` at the end of `tasks.md`. For an increment, add them under `## Fixes: <name>` directly above its `## Release: <name>` line, so they are done before later phases. Each one needs a failing-test step. The audit stays valid because Fixes sections are excluded from its hash. |
 | The requirement is missing, wrong, or contradictory | `Route: spec` | List the questions for the user in the handoff. Stage 1 sets `Status: draft` before revising, and the user re-approves. |
 
 Run **one** fix wave per validation. Re-validate after it.
@@ -96,6 +103,13 @@ Run **one** fix wave per validation. Re-validate after it.
 
 Follow `disciplines/finishing-the-branch.md`. Present the menu, execute the user's choice, and
 record `Integration: merged`, `pr`, `kept` or `discarded` in `validation.md`.
+
+**An increment** offers merge, PR, or keep (keep going on the branch, and ship it later with
+the rest). There is no discard. Keep the branch and its worktree either way, because the next
+increment continues on them. For a PR, cut a release branch at the validated commit
+(`git branch <feature>-<name> <Commit>`) and open the PR from it, so later increments don't
+land in it. Record the choice as `Integration:` in `validation-<name>.md`; `assess` then moves
+to the next phase.
 
 **A new project's first feature.** If the repository had no code when this feature began and
 `docs/sdd/project.md` doesn't exist yet, write it now from `templates/project.md`, while you

@@ -47,7 +47,8 @@ As a <role>, I want <capability> so that <benefit>.
 
 ## Constraints
 - <Performance: e.g. p95 < 200 ms at 50 rps>
-- <New project only: Stack: <language, framework, storage, test runner> · Architecture: <one line>>
+- <New project only: Stack: <language, framework, storage, test runner> · Architecture: <one line> (ADR-NNNN, …)>
+- <Any decision this spec rests on: ADR-NNNN. assess holds the spec until each cited ADR is accepted.>
 - <Compatibility, security, platform, dependency limits>
 
 ## Mocked for the prototype

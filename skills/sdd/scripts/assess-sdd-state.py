@@ -29,6 +29,21 @@ Each task's fix loops are counted in .sdd/<feature>/<task>/loop.json: 3 failed r
 rounds per tier, one model escalation; after that the stage is `implement / stuck` until the
 user decides. In a lane worktree, .sdd/ means the orchestrator checkout's .sdd/.
 
+Increments: a `## Release: <name>` line in tasks.md is a cut-line. The phases above it form an increment
+(the first one is usually the MVP) that is validated into validation-<name>.md and shipped (Integration:
+merged | pr | kept) before work moves past the line. Fixes for it go in `## Fixes: <name>` above the line.
+The last increment is validated into validation.md as before, for the whole feature.
+
+Roadmap: <root>/roadmap.md lists features in priority order under `## Release: <name>` headings, with
+`(after: other-feature)` for order. It is approved like a spec (Status, Approved-Hash = Roadmap-Hash).
+New roadmap features wait for that approval; once the latest feature is done, the next roadmap feature
+becomes the default, and release progress is reported.
+
+Decisions: <root>/adr/NNNN-<title>.md are architecture decision records (stack, data store, hosting, identity,
+integration style): options weighed, the decision, its consequences. The user accepts each one (Status: accepted,
+Approved-Hash = its hash from --stamp). A spec that cites `ADR-NNNN` cannot be planned or built until every ADR it
+cites is accepted; editing an accepted ADR needs fresh acceptance; a superseded one is replaced by citing the new one.
+
 Existing code: <root>/project.md is the project context every stage reads (architecture,
 conventions, commands, protected paths, hard rules); a repository that has code but no project.md
 is mapped first. Before a feature's first task, `sdd-task.py baseline` records the test suite's
@@ -55,12 +70,22 @@ from pathlib import Path
 TASK_RE = re.compile(r"^\s*-\s*\[( |x|X|-)\]\s+\**\s*(T\d{3,})\b[:\s*]*(.*?)\**\s*$")
 PHASE_RE = re.compile(r"^##\s+(Phase\s+\w+|Fixes)\b[:\s\-—]*(.*)$", re.IGNORECASE)
 FIXES_RE = re.compile(r"^##\s+Fixes\b", re.IGNORECASE | re.MULTILINE)
+# `## Release: <name>` in tasks.md is a release cut-line: the phases above it (back to the previous cut-line)
+# form one increment that is validated and shipped before work goes on. In roadmap.md it groups features.
+RELEASE_RE = re.compile(r"^##\s+Release\b[:\s\-—]*(.*?)\s*$", re.IGNORECASE)
+ROADMAP_FILE = "roadmap.md"  # <root>/roadmap.md: features in priority order, grouped into releases
+ROADMAP_ITEM = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?\**`?([a-z0-9][a-z0-9._-]{0,63})`?\**\s*(?:[—–:-]+\s*(.*))?$")
+INCREMENT_SHIPPED = ("merged", "pr", "kept")
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]{2,60}>")
 MAIN_BRANCHES = {"main", "master", "trunk", "develop"}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 LOOP_CAP = 3  # failed `done` runs, or review fix rounds, per tier (stages/3-implementation.md)
 LANE_MARKER = "sdd-lane.json"  # in a lane worktree's private git dir (written by `sdd-task.py fork`)
 PROJECT_FILE = "project.md"  # <root>/project.md: the project context (templates/project.md)
+ADR_DIR = "adr"  # <root>/adr/NNNN-<title>.md: architecture decision records (templates/adr.md)
+ADR_FILE = re.compile(r"^(\d{4})-[\w.-]+\.md$")
+ADR_REF = re.compile(r"\bADR-(\d{4})\b")
+ADR_CLOSED = ("superseded", "deprecated", "rejected")  # history: kept, never cited by new work
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
             ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".scala", ".ex", ".exs", ".dart",
             ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl",
@@ -117,9 +142,14 @@ def spec_hash(spec):
 
 def plan_hash(tasks):
     """Hash of the audited plan: excludes checkbox state (open, done, descoped), the Mode line,
-    and the ## Fixes section."""
-    m = FIXES_RE.search(tasks)
-    planned = tasks[: m.start()] if m else tasks
+    and every ## Fixes section (the one at the end, and `## Fixes: <release>` above a cut-line)."""
+    keep, skip = [], False
+    for line in tasks.splitlines():
+        if re.match(r"^##\s", line):
+            skip = bool(FIXES_RE.match(line))
+        if not skip:
+            keep.append(line)
+    planned = "\n".join(keep)
     planned = re.sub(r"^(\s*)-\s*\[[ xX-]\]", r"\1- [ ]", planned, flags=re.M)
     lines = [l.rstrip() for l in planned.splitlines() if not re.match(r"^\s*\**Mode\**\s*:", l, re.I)]
     return short_hash("\n".join(lines).strip())
@@ -164,9 +194,20 @@ def code_changed_since(commit, ignore_prefixes):
     return any(not any(f.startswith(p) for p in ignore_prefixes) for f in files)
 
 
+def release_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "release"
+
+
 def parse_tasks(text):
     phases, cur = [], None
+    releases, pending = [], []  # pending: (id, box) of the tasks since the last cut-line
     for line in text.splitlines():
+        rm = RELEASE_RE.match(line)
+        if rm:
+            name = rm.group(1).strip().strip("`*") or "Release %d" % (len(releases) + 1)
+            releases.append({"name": name, "tasks": pending})
+            pending, cur = [], None
+            continue
         pm = PHASE_RE.match(line)
         if pm:
             cur = {"name": (pm.group(1) + (": " + pm.group(2).strip() if pm.group(2).strip() else "")).strip(),
@@ -180,6 +221,7 @@ def parse_tasks(text):
                 phases.append(cur)
             box = tm.group(1).lower()
             cur["done" if box == "x" else "descoped" if box == "-" else "open"].append(tm.group(2))
+            pending.append((tm.group(2), box))
             continue
     for p in phases:
         p.setdefault("descoped", [])
@@ -189,7 +231,17 @@ def parse_tasks(text):
     descoped = [t for p in phases for t in p["descoped"]]
     all_ids = done + open_ + descoped
     current = next((p for p in phases if p["open"]), None)
+    final_name = None
+    if releases and not pending:
+        final_name = releases.pop()["name"]  # a cut-line with nothing after it only names the whole feature
+    cuts = [r for r in releases if r["tasks"]]
+    for r in cuts:
+        r.update(slug=release_slug(r["name"]), file="validation-%s.md" % release_slug(r["name"]),
+                 open=[t for t, b in r["tasks"] if b == " "], done=[t for t, b in r["tasks"] if b == "x"],
+                 descoped=[t for t, b in r["tasks"] if b == "-"])
+        r["tasks"] = [t for t, _ in r["tasks"]]
     return {
+        "releases": cuts, "final_release": final_name,
         "total": len(all_ids), "done": len(done), "remaining": len(open_), "descoped": len(descoped),
         "done_ids": done, "open_ids": open_, "descoped_ids": descoped,
         "descoped_outside_stretch": [t for p in phases if not re.search(r"stretch", p["name"], re.I)
@@ -489,15 +541,185 @@ def load_approvals(feature):
 def features(root: Path):
     if not root.is_dir():
         return []
-    feats = [d for d in root.iterdir() if d.is_dir() and not d.name.startswith((".", "_"))]
+    feats = [d for d in root.iterdir() if d.is_dir() and not d.name.startswith((".", "_")) and d.name != ADR_DIR]
 
     def latest(d):
         return max([f.stat().st_mtime for f in d.iterdir() if f.is_file()] + [d.stat().st_mtime])
     return [d.name for d in sorted(feats, key=latest, reverse=True)]
 
 
+# ---------------------------------------------------------------- decisions (ADRs)
+def parse_adrs(root):
+    """{"ADR-0001": {...}} for every <root>/adr/NNNN-<title>.md, with its acceptance state:
+    accepted | proposed | approval_unstamped | approval_stale | approval_unlogged | superseded | deprecated | rejected."""
+    d = root / ADR_DIR
+    if not d.is_dir():
+        return {}
+    appr = load_approvals("_adr")
+    out = {}
+    for f in sorted(d.iterdir()):
+        m = ADR_FILE.match(f.name)
+        text = read(f) if m and f.is_file() else None
+        if text is None:
+            continue
+        status = field(text, "Status") or "proposed"
+        h, ah = spec_hash(text), field(text, "Approved-Hash")
+        title = re.search(r"^#\s+(.+?)\s*$", text, re.M)
+        word = status.split()[0].strip(".,:;") if status.split() else "proposed"
+        if word in ADR_CLOSED:
+            state = word
+        elif word != "accepted":
+            state = "proposed"
+        elif ah is None:
+            state = "approval_unstamped"
+        elif ah != h:
+            state = "approval_stale"
+        elif appr is not None and ("adr", h) not in appr:
+            state = "approval_unlogged"
+        else:
+            state = "accepted"
+        sup = re.search(r"superseded\s+by\s+(ADR-\d{4})", status, re.I)
+        out["ADR-" + m.group(1)] = {"id": "ADR-" + m.group(1), "file": f.as_posix(), "hash": h,
+                                    "title": title.group(1) if title else f.stem, "state": state,
+                                    "superseded_by": sup.group(1).upper() if sup else None}
+    return out
+
+
+def adr_refs(text):
+    return sorted({"ADR-" + n for n in ADR_REF.findall(text or "")})
+
+
+# ---------------------------------------------------------------- roadmap
+def parse_roadmap(root):
+    """<root>/roadmap.md: `## Release: <name>` headings, each listing `- feature-name — summary (after: other)`
+    bullets in priority order. None when there is no roadmap."""
+    p = root / ROADMAP_FILE
+    text = read(p)
+    if text is None:
+        return None
+    releases, cur = [], None
+    for line in text.splitlines():
+        m = RELEASE_RE.match(line)
+        if m:
+            cur = {"name": m.group(1).strip().strip("`*") or "Release %d" % (len(releases) + 1), "features": []}
+            releases.append(cur)
+            continue
+        if re.match(r"^##\s", line):
+            cur = None
+            continue
+        im = ROADMAP_ITEM.match(line)
+        if im and cur is not None:
+            rest = (im.group(2) or "").strip()
+            dep = re.search(r"\((?:after|depends(?:\s+on)?)\s*:?\s*([^)]*)\)", rest, re.I)
+            after = [x.strip().strip("`*") for x in dep.group(1).split(",")] if dep else []
+            cur["features"].append({"name": im.group(1), "summary": rest, "after": [a for a in after if a]})
+    return {"path": p.as_posix(), "status": field(text, "Status") or "draft", "hash": spec_hash(text),
+            "approved_hash": field(text, "Approved-Hash"), "releases": releases}
+
+
+def roadmap_approval(rm):
+    """approved | draft | approval_unstamped | approval_stale | approval_unlogged (same rules as a spec)."""
+    if rm["status"] != "approved":
+        return "draft"
+    if rm["approved_hash"] is None:
+        return "approval_unstamped"
+    if rm["approved_hash"] != rm["hash"]:
+        return "approval_stale"
+    appr = load_approvals("_roadmap")
+    if appr is not None and ("roadmap", rm["hash"]) not in appr:
+        return "approval_unlogged"
+    return "approved"
+
+
+ROADMAP_GATE = {
+    "draft": "roadmap.md is a draft. Show the user the releases and features in order, and ask them to approve it. "
+             "Only the user approves (Status: approved + Approved-Hash from --stamp).",
+    "approval_unstamped": "roadmap.md says approved but has no Approved-Hash. If the user explicitly approved THIS "
+                          "text, copy Roadmap-Hash from --stamp into 'Approved-Hash:'. Otherwise set Status: draft and ask.",
+    "approval_stale": "roadmap.md changed after it was approved. Set Status: draft, show the user what changed, and "
+                      "get explicit re-approval before starting the next feature.",
+    "approval_unlogged": "roadmap.md's Approved-Hash matches, but .sdd/approvals.jsonl has no approval of it in the "
+                         "user's own words. Set Status: draft, show the user the roadmap, and ask them to approve it.",
+}
+
+
+def assess(root: Path, feature=None, roadmap=True):
+    """State of one feature. With a roadmap (and roadmap=True): picks the next roadmap feature when none is named
+    and the latest one is done, gates new features on the roadmap's approval, and reports release progress."""
+    rm = parse_roadmap(root) if roadmap else None
+    if rm is None:
+        return _assess(root, feature)
+    states = {}
+
+    def st(f):
+        if f not in states:
+            states[f] = _assess(root, f) if (root / f).is_dir() else None
+        return states[f]
+
+    def done(f):
+        return bool(st(f)) and st(f)["stage"] == "done" and st(f)["status"] == "done"
+
+    order = [(r["name"], f) for r in rm["releases"] for f in r["features"]]
+    names = [f["name"] for _, f in order]
+    name = feature
+    if not name:
+        feats = features(root)
+        latest = feats[0] if feats else None
+        if latest and not done(latest):
+            name = latest
+        else:
+            name = next((n for n in names if not done(n) and n != latest), latest)
+    r = _assess(root, name)
+    states[name] = r if (root / name).is_dir() else None
+    approval = roadmap_approval(rm)
+    rels = []
+    for rel in rm["releases"]:
+        rows = [{"name": f["name"], "stage": st(f["name"])["stage"] if st(f["name"]) else None,
+                 "status": st(f["name"])["status"] if st(f["name"]) else "not started"} for f in rel["features"]]
+        rels.append({"name": rel["name"], "features": rows, "done": sum(done(f["name"]) for f in rel["features"]),
+                     "total": len(rows)})
+    r["roadmap"] = {"path": rm["path"], "approval": approval, "releases": rels}
+    r["hashes"]["roadmap"] = rm["hash"]
+    if len(set(names)) != len(names):
+        r["warnings"].append("roadmap.md lists a feature more than once: %s."
+                             % ", ".join(sorted({n for n in names if names.count(n) > 1})))
+    starting = r["stage"] == "spec" and r["status"] in ("missing", "no_feature")
+    if approval != "approved" and starting and (name in names or not name):
+        r.update(status="roadmap_" + approval,
+                 gate="user approves roadmap", next_action=ROADMAP_GATE[approval],
+                 read=["stages/1-spec-generation.md", rm["path"]])
+        return r
+    if not name:
+        return r
+    if name in names:
+        rel_name, item = order[names.index(name)]
+        for dep in item["after"]:
+            if not done(dep):
+                r["warnings"].append("roadmap.md puts %s after %s, which is %s. Finish %s first, or ask the user."
+                                     % (name, dep, "%s (%s)" % (st(dep)["stage"], st(dep)["status"]) if st(dep)
+                                        else "not started", dep))
+        earlier = [n for n in names[:names.index(name)] if not done(n) and not st(n)]
+        if starting and earlier:
+            r["warnings"].append("Starting %s before higher-priority roadmap features that are not started: %s. "
+                                 "Confirm the order with the user." % (name, ", ".join(earlier)))
+        if r["stage"] == "spec" and r["status"] == "missing":
+            r["next_action"] += " It is on the roadmap under release '%s': %s" % (rel_name, item["summary"] or name)
+        if done(name):
+            rel = next(x for x in rels if x["name"] == rel_name)
+            nxt = next(((rn, f["name"]) for rn, f in order if not done(f["name"])), None)
+            if rel["done"] == rel["total"]:
+                r["next_action"] += (" Release '%s' is complete: every feature on it is done. Tell the user it is "
+                                     "ready to ship." % rel_name)
+            if nxt:
+                r["next_action"] += " Next on the roadmap: %s (release '%s')." % (nxt[1], nxt[0])
+    elif approval == "approved":
+        r["warnings"].append("%s is not on roadmap.md. Add it (the roadmap then needs the user's re-approval), or "
+                             "confirm with the user that it sits outside the roadmap." % name)
+    return r
+
+
 # ---------------------------------------------------------------- assessment
-def assess(root: Path, feature):
+def _assess(root: Path, feature):
     feats = features(root)
     name = feature or (feats[0] if feats else None)
     g = git_info()
@@ -507,9 +729,22 @@ def assess(root: Path, feature):
            "handoff": None, "hashes": {}, "git": g, "artifacts": {}, "profile": None, "timebox": None,
            "approvals": {"enforced": False}, "project": None, "baseline": None}
     spec = None
+    adrs = parse_adrs(root)
+    out["decisions"] = {"dir": (root / ADR_DIR).as_posix(), "adrs": [
+        {"id": a["id"], "title": a["title"], "state": a["state"]} for a in adrs.values()], "cited": []}
+    for a in adrs.values():
+        if a["superseded_by"] and a["superseded_by"] not in adrs:
+            out["warnings"].append("%s says it is superseded by %s, which does not exist." % (a["id"], a["superseded_by"]))
+        if a["state"].startswith("approval_"):
+            out["warnings"].append("%s (%s) is marked accepted but %s. Set Status: proposed and ask the user to accept "
+                                   "it again, or revert the edit." % (a["id"], a["title"], {
+                                       "approval_stale": "changed after the user accepted it",
+                                       "approval_unstamped": "has no Approved-Hash",
+                                       "approval_unlogged": "the approval log has no acceptance of it"}[a["state"]]))
     ctx = project_context(root)
     code = existing_code(root)
-    impact = [False]  # set once spec.md is read; reported while the spec is still being written
+    impact = [False, False]  # [no Impact section, no ADRs on a new project]: set once spec.md is read; reported
+    # while the spec is still being written
     out["project"] = {"context": ctx["path"] if ctx else None, "existing_code": bool(code),
                       "protected": ctx["protected"] if ctx else [], "commands": ctx["commands"] if ctx else {}}
 
@@ -522,6 +757,11 @@ def assess(root: Path, feature):
             out["warnings"].append("spec.md has no filled-in '## Impact' section, but this change lands in existing "
                                    "code: say what it touches, what depends on it, and what must not break (AC-R "
                                    "criteria).")
+        if impact[1] and stage == "spec":
+            out["warnings"].append("New project with no architecture decisions recorded. Write the stack and the "
+                                   "other hard-to-reverse choices as ADRs in %s/%s/ (templates/adr.md), have the "
+                                   "user accept them, and cite them under Constraints (stages/1-spec-generation.md, "
+                                   "'Architecture decisions')." % (root.as_posix(), ADR_DIR))
         if ctx:
             out["read"].append(ctx["path"])
         elif code and stage in ("spec", "tasks"):
@@ -602,13 +842,17 @@ def assess(root: Path, feature):
         out["warnings"].append("Unknown Profile '%s' in spec.md; treating it as standard." % out["profile"])
         out["profile"] = "standard"
 
-    val_verdict, val_route = field(val, "Verdict"), field(val, "Route")
-    if val_verdict == "fail" and val_route == "spec" and field(val, "Spec-Hash") == sh:
-        return finish("spec", "revision_requested",
-                      "Validation found requirement gaps. Revise spec.md per validation.md and get re-approval.",
-                      read=["validation.md"], gate="user must re-approve spec")
+    for vp in [d / "validation.md"] + sorted(d.glob("validation-*.md")):
+        vt = val if vp.name == "validation.md" else read(vp)
+        if field(vt, "Verdict") == "fail" and field(vt, "Route") == "spec" and field(vt, "Spec-Hash") == sh:
+            return finish("spec", "revision_requested",
+                          "Validation found requirement gaps. Revise spec.md per %s and get re-approval." % vp.name,
+                          read=[vp.name], gate="user must re-approve spec")
 
     impact[0] = bool(code) and not bullets(section(spec, "Impact")) and out["profile"] == "standard"
+    cited = adr_refs(spec)
+    out["decisions"]["cited"] = cited
+    impact[1] = not cited and not code and not adrs and out["profile"] == "standard"
     clar = len(re.findall(r"\[NEEDS CLARIFICATION", spec, re.I))
     if clar:
         out["warnings"].append("%d unresolved [NEEDS CLARIFICATION] marker(s) in spec.md." % clar)
@@ -631,6 +875,19 @@ def assess(root: Path, feature):
                       "Approved-Hash matches the spec, but .sdd/approvals.jsonl has no approval of this text in the "
                       "user's own words (the SDD hook records it). Set Status: draft, show the user the spec, and ask "
                       "them to approve it in chat.", gate="user approves spec")
+    pending = [a for a in cited if a not in adrs or adrs[a]["state"] != "accepted"]
+    if pending:
+        why = "; ".join("%s %s" % (a, "does not exist" if a not in adrs else {
+            "proposed": "is proposed", "approval_unstamped": "says accepted but has no Approved-Hash",
+            "approval_stale": "changed after it was accepted", "approval_unlogged": "has no logged acceptance",
+            "superseded": "is superseded%s" % (" by " + adrs[a]["superseded_by"] if adrs[a]["superseded_by"] else ""),
+            "deprecated": "is deprecated", "rejected": "was rejected"}[adrs[a]["state"]]) for a in pending)
+        return finish("spec", "adr_pending",
+                      "spec.md rests on decisions the user has not accepted: %s. Write or fix each ADR "
+                      "(templates/adr.md), show the user the options and the decision, and ask them to accept it "
+                      "(Status: accepted + Approved-Hash from --stamp). A superseded or rejected ADR means the spec "
+                      "must cite the decision that replaced it, which is a spec change the user re-approves." % why,
+                      read=[adrs[a]["file"] for a in pending if a in adrs], gate="user accepts %s" % ", ".join(pending))
 
     # ---- Stage 2: tasks & audit
     if tasks is None:
@@ -717,11 +974,28 @@ def assess(root: Path, feature):
         if ls["spent"]:
             out["warnings"].append("%s spent its loop budget (%s). Escalate the model once with `sdd-task.py "
                                    "escalate`, or stop and report to the user." % (t, what))
-    if prog["remaining"]:
+    cuts = prog["releases"]
+    out["releases"] = []
+    for r in cuts:
+        rv = read(d / r["file"])
+        shipped = field(rv, "Verdict") == "pass" and field(rv, "Integration") in INCREMENT_SHIPPED
+        out["releases"].append({"name": r["name"], "file": r["file"], "tasks": len(r["tasks"]),
+                                "done": len(r["done"]) + len(r["descoped"]),
+                                "state": ("shipped: %s" % field(rv, "Integration") if shipped else
+                                          "validating" if rv is not None and not r["open"] else
+                                          "ready to validate" if not r["open"] else "in progress")})
+
+    def implement(cut):
         cp = prog["current_phase"]
         prompts = ["prompts/implementer.md", "prompts/task-reviewer.md"] if mode == "subagent" else []
-        scope = ("Run every remaining phase in this invocation (prototype profile)."
-                 if out["profile"] == "prototype" else "Finish this phase, then hand off.")
+        if out["profile"] == "prototype":
+            scope = ("Run every remaining phase up to the release cut-line '%s' in this invocation (prototype "
+                     "profile), then validate that increment." % cut["name"] if cut else
+                     "Run every remaining phase in this invocation (prototype profile).")
+        else:
+            scope = "Finish this phase, then hand off."
+            if cut and set(cut["open"]) <= set(cp["open_tasks"]):
+                scope += " It is the last phase of increment '%s': hand off to validation." % cut["name"]
         if not bl and not begun and code:
             scope = ("First record the baseline on the untouched code: `sdd-task.py baseline %s` (runs project.md's "
                      "Test command, or pass --test). " % name) + scope
@@ -731,32 +1005,63 @@ def assess(root: Path, feature):
                       read=["disciplines/test-driven-development.md", "disciplines/verification-before-completion.md",
                             "protocols/ledger-and-rulings.md"] + prompts)
 
-    # ---- Stage 4: validate
-    if val is None:
-        return finish("validate", "pending", "All tasks done. Run Stage 4: verification, final review, acceptance "
-                      "evidence matrix, then write validation.md.", read=["prompts/final-reviewer.md"])
-    stale = []
-    if field(val, "Tasks-State") != out["hashes"]["tasks_state"]:
-        stale.append("tasks.md changed")
-    if field(val, "Spec-Hash") != sh:
-        stale.append("spec changed")
-    changed = code_changed_since(field(val, "Commit"), [str(d).rstrip("/") + "/", ".sdd/",
-                                                        (root / PROJECT_FILE).as_posix()]) if g["available"] else None
-    if changed:
-        stale.append("code changed since validated commit")
-    if stale:
-        return finish("validate", "stale", "Validation is out of date (%s). Re-validate." % "; ".join(stale),
-                      read=["prompts/final-reviewer.md"])
-    if val_verdict == "pass":
-        integ = field(val, "Integration")
-        if integ in ("merged", "pr", "kept", "discarded"):
-            return finish("done", "done", "Feature complete (integration: %s). Summarize rulings and deferred items." % integ)
-        return finish("done", "finish_pending", "Validation PASSED. Present the finishing menu (merge / PR / keep) "
-                      "and record the choice as Integration: in validation.md.",
-                      read=["disciplines/finishing-the-branch.md"], gate="user picks integration option")
-    return finish("implement", "fixes_needed", "Validation FAILED (route: implement) but no open fix tasks exist. "
-                  "Add FIX tasks under '## Fixes' in tasks.md from validation.md, then implement them.",
-                  read=["validation.md"])
+    def validate(v, cut):
+        """Stage 4 for one increment (cut) or for the whole feature (cut None). None when the increment shipped."""
+        fname = cut["file"] if cut else "validation.md"
+        if v is None:
+            if cut:
+                return finish("validate", "increment_pending",
+                              "Increment '%s' is complete (%s). Run Stage 4 for this increment: the full suite, a "
+                              "final review of its diff, and acceptance evidence for the stories it covers. Write "
+                              "%s with Increment: %s. Later phases wait until it ships."
+                              % (cut["name"], ", ".join(cut["tasks"]), fname, cut["name"]),
+                              read=["prompts/final-reviewer.md"])
+            return finish("validate", "pending", "All tasks done. Run Stage 4: verification, final review, acceptance "
+                          "evidence matrix, then write validation.md.", read=["prompts/final-reviewer.md"])
+        verdict, integ = field(v, "Verdict"), field(v, "Integration")
+        if verdict == "pass" and integ in (INCREMENT_SHIPPED if cut else INCREMENT_SHIPPED + ("discarded",)):
+            if cut:
+                return None  # shipped: later increments are meant to change the code it validated
+            return finish("done", "done", "Feature complete (integration: %s). Summarize rulings and deferred "
+                          "items." % integ)  # closed: later features may change the code it validated
+        stale = []
+        if field(v, "Tasks-State") != out["hashes"]["tasks_state"]:
+            stale.append("tasks.md changed")
+        if field(v, "Spec-Hash") != sh:
+            stale.append("spec changed")
+        changed = code_changed_since(field(v, "Commit"), [root.as_posix().rstrip("/") + "/", ".sdd/"]
+                                     ) if g["available"] else None  # SDD docs (any feature's) are not code
+        if changed:
+            stale.append("code changed since validated commit")
+        if stale:
+            return finish("validate", "stale", "Validation%s is out of date (%s). Re-validate."
+                          % (" of increment '%s' (%s)" % (cut["name"], fname) if cut else "", "; ".join(stale)),
+                          read=["prompts/final-reviewer.md"])
+        if verdict == "pass":
+            if cut:
+                return finish("validate", "increment_finish_pending",
+                              "Increment '%s' PASSED. Present the finishing menu for it (merge / PR / keep going on "
+                              "this branch) and record the choice as Integration: in %s. Keep the branch: the next "
+                              "increment continues on it." % (cut["name"], fname),
+                              read=["disciplines/finishing-the-branch.md"],
+                              gate="user picks how increment '%s' ships" % cut["name"])
+            return finish("done", "finish_pending", "Validation PASSED. Present the finishing menu (merge / PR / keep) "
+                          "and record the choice as Integration: in validation.md.",
+                          read=["disciplines/finishing-the-branch.md"], gate="user picks integration option")
+        where = ("under '## Fixes: %s' directly above the '## Release: %s' line" % (cut["name"], cut["name"])
+                 if cut else "under '## Fixes' in tasks.md")
+        return finish("implement", "fixes_needed", "Validation FAILED (route: implement) but no open fix tasks exist. "
+                      "Add FIX tasks %s from %s, then implement them." % (where, fname), read=[fname])
+
+    for cut in cuts:
+        if cut["open"]:
+            return implement(cut)
+        res = validate(read(d / cut["file"]), cut)
+        if res is not None:
+            return res
+    if prog["remaining"]:
+        return implement(None)
+    return validate(val, None)
 
 
 # ---------------------------------------------------------------- output
@@ -790,6 +1095,22 @@ def render_text(r):
     if bl:
         L.append("baseline: %s%s" % (bl.get("status"), " at %s (`%s` → exit %s)" % (str(bl.get("head"))[:7], bl.get("test"),
                                                                               bl.get("exit")) if bl.get("test") else ""))
+    dec = r.get("decisions") or {}
+    if dec.get("adrs"):
+        by = {}
+        for a in dec["adrs"]:
+            by.setdefault(a["state"], []).append(a["id"])
+        L.append("adrs    : %s%s" % ("; ".join("%s %s" % (k, ", ".join(v)) for k, v in sorted(by.items())),
+                                     "; spec cites %s" % ", ".join(dec["cited"]) if dec.get("cited") else ""))
+    for c in r.get("releases") or []:
+        L.append("release : %s, %d/%d tasks (%s), %s" % (c["name"], c["done"], c["tasks"], c["file"], c["state"]))
+    rmp = r.get("roadmap")
+    if rmp:
+        L.append("roadmap : %s (%s)" % (rmp["path"], rmp["approval"]))
+        for rel in rmp["releases"]:
+            L.append("  %-12s %d/%d done: %s" % (rel["name"][:12], rel["done"], rel["total"], ", ".join(
+                "%s (%s)" % (f["name"], "%s/%s" % (f["stage"], f["status"]) if f["stage"] else f["status"])
+                for f in rel["features"])))
     if r.get("lanes"):
         L.append("lanes   : %s" % ", ".join("%s → %s" % (t, l.get("path")) for t, l in r["lanes"].items()))
     L += ["warning : %s" % w for w in r["warnings"]]
@@ -801,7 +1122,8 @@ def render_text(r):
 def main(argv):
     ap = argparse.ArgumentParser(description="Assess spec-driven-development state (read-only).")
     ap.add_argument("--root", default="docs/sdd", help="folder holding <feature>/ dirs (default docs/sdd)")
-    ap.add_argument("--feature", help="feature folder (default: most recently modified)")
+    ap.add_argument("--feature", help="feature folder (default: most recently modified; with a roadmap, the next roadmap "
+                    "feature once that one is done)")
     ap.add_argument("--format", choices=["json", "text"], default="json")
     ap.add_argument("--stamp", action="store_true", help="print values to stamp into artifacts")
     ap.add_argument("--list", action="store_true", help="list features with their stage")
@@ -811,16 +1133,26 @@ def main(argv):
         return 2
     root = Path(a.root)
     if a.list:
-        rows = [assess(root, f) for f in features(root)]
+        rows = [_assess(root, f) for f in features(root)]
         data = [{"feature": r["feature"], "stage": r["stage"], "status": r["status"]} for r in rows]
+        rm = parse_roadmap(root)
+        if rm:
+            on = {f["name"]: rel["name"] for rel in rm["releases"] for f in rel["features"]}
+            have = {x["feature"] for x in data}
+            data += [{"feature": n, "stage": None, "status": "not started"} for n in on if n not in have]
+            for x in data:
+                x["release"] = on.get(x["feature"])
         print(json.dumps(data, indent=2) if a.format == "json" else
-              "\n".join("%-30s %-10s %s" % (x["feature"], x["stage"], x["status"]) for x in data) or "(no features)")
+              "\n".join("%-30s %-10s %-16s%s" % (x["feature"], x["stage"] or "-", x["status"],
+                                                 " release: %s" % x["release"] if x.get("release") else "")
+                         for x in data) or "(no features)")
         return 0
     r = assess(root, a.feature)
     if a.stamp:
-        s = {"Spec-Hash": r["hashes"].get("spec"), "Tasks-Hash": r["hashes"].get("plan"),
+        s = {"Roadmap-Hash": r["hashes"].get("roadmap"), "Spec-Hash": r["hashes"].get("spec"), "Tasks-Hash": r["hashes"].get("plan"),
              "Tasks-State": r["hashes"].get("tasks_state"), "Commit": r["git"].get("head"),
              "Now": now().isoformat(timespec="minutes")}
+        s.update(("%s-Hash" % a["id"], a["hash"]) for a in parse_adrs(root).values() if a["state"] != "accepted")
         print(json.dumps(s, indent=2) if a.format == "json" else
               "\n".join("%s: %s" % (k, v) for k, v in s.items() if v))
         return 0

@@ -65,6 +65,11 @@ Test command: <full suite, e.g. pytest -q>
 
 **Checkpoint:** <how to demonstrate US1 on its own>
 
+## Release: MVP
+<Optional cut-line: the phases above it ship first. Stage 4 validates them into validation-mvp.md,
+and the user picks how they ship, before Phase 4 starts. Fixes for the MVP go in a
+"## Fixes: MVP" section right above this line. Leave the line out to ship the feature in one go.>
+
 ## Phase 4: US2: <title> (stretch)
 <"(stretch)" only in the prototype profile: may be descoped with sdd-task.py descope.>
 

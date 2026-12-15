@@ -45,6 +45,23 @@ Copy `templates/tasks.md`. Organize the tasks into phases:
    **Checkpoint**: a demo-able, independently testable increment.
 4. **Final phase, Polish**: docs and hardening. Keep it small; fold most docs into the tasks that need them.
 
+**Release cut-line (optional).** When the user wants the MVP shipped before the rest (the spec
+says so, or they ask), put a `## Release: MVP` line after the last MVP phase. Usually that's after
+the P1 story phase, or after a short polish phase for it. Everything above the line is
+one increment:
+
+- Stage 3 finishes the increment, then stops. Stage 4 validates just that increment into
+  `validation-mvp.md`, and the user picks how it ships (merge, PR, or keep going on the
+  branch). Only then do the phases below the line start.
+- The increment must work on its own: no task above the line may consume an interface produced
+  below it.
+- More cut-lines are fine (`## Release: v1.1`). The last increment is the whole feature and is
+  validated into `validation.md` as usual.
+- The cut-line is part of the audited plan. Moving it changes scope, so the plan is re-audited
+  and re-approved.
+
+Without a cut-line, the feature ships in one go, as before.
+
 A **task** is the smallest unit that has its own test cycle and is worth a reviewer's gate.
 Usually that means 1–3 files.
 

@@ -143,7 +143,10 @@ run at the same time, each in its own git worktree. Inline mode stays sequential
 
 Without a parallel subagent tool, run the same steps as `{"run": T}` one at a time; don't fork.
 
-**Prototype profile:** run every remaining phase in this invocation. Check the time box at each
+**Release cut-line:** phases below a `## Release: <name>` line wait until the increment above it
+is validated and shipped; `assess` stops implementation at the line and hands off to Stage 4.
+
+**Prototype profile:** run every remaining phase in this invocation (up to the next cut-line). Check the time box at each
 checkpoint, and descope stretch tasks with `sdd-task.py descope` when behind
 (`profiles/prototype.md`). Never descope a must-have task without asking.
 

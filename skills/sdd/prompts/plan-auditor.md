@@ -30,15 +30,22 @@ interfaces the plan assumes actually exist.
 8. **Review Focus.** Does each listed failure mode have a test in some task?
 9. **Reality check.** Do the paths, modules and commands the plan relies on exist, or get
    created by an earlier task?
-10. **Stack.** If the spec states `Stack:` or `Architecture:` constraints, the plan's
-    `Tech stack:`, file map and commands must match them. A mismatch is **Critical**.
+10. **Stack and decisions.** If the spec states `Stack:` or `Architecture:` constraints, the plan's
+    `Tech stack:`, file map and commands must match them. Read every ADR the spec cites (and the
+    accepted ones in `docs/sdd/adr/`): a plan that contradicts an accepted ADR is **Critical**. A
+    plan that adds a new data store, framework, external service or protocol that no accepted ADR
+    covers is **Important**: it needs an ADR the user accepts.
 11. **Existing code.** Read `docs/sdd/project.md` if it exists. Every AC-R criterion is pinned
     by a characterization task (`**Pin:**` or a pin step) that comes *before* the first task
     that modifies that code; a missing or late pin is **Important**. A `**Pin:**` task must be
     truly behavior-preserving; one that changes behavior needs a RED step (**Critical**). A
     task that edits a Protected path without saying so in **Files:**, or a plan that breaks a
     Hard rule, is **Critical**.
-12. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
+12. **Release cut-lines.** If `tasks.md` has `## Release: <name>` lines, each increment above a
+    line must work and be demonstrable without anything below it. A task above the line that
+    consumes an interface produced below it is **Critical**. Check that the stories above the
+    first line are the spec's P1 (MVP) stories; anything else is **Important**.
+13. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
     it separately. The plan can't fix that.
 
 ## Severity

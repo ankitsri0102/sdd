@@ -9,7 +9,7 @@
       "name": "sdd",
       "source": "./",
       "description": "Gated spec → tasks → implement → validate cycle, invoked explicitly with /sdd.",
-      "version": "1.4.1",
+      "version": "1.5.0",
       "category": "development",
       "tags": ["spec-driven-development", "tdd", "workflow"]
     }

@@ -14,6 +14,11 @@ Mapped-At: <commit sha, from assess-sdd-state.py --stamp>
 - <data store>: <what lives there; who owns the schema>
 - <external system>: <how we talk to it; the contract (API version, event names)>
 
+## Decisions
+<Where this project's architecture decisions live (docs/sdd/adr/, or an existing docs/adr/), and
+the accepted ones every feature must respect, one line each.>
+- <ADR-0001: Use PostgreSQL for orders>
+
 ## Conventions
 - <language and version, framework, layout>
 - <error handling, logging, configuration, dependency injection, naming>

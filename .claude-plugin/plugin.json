@@ -1,6 +1,6 @@
 {
   "name": "sdd",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Spec-driven development for coding agents: a gated four-stage cycle (spec, task list and audit, implementation, validation) with file-based handoffs, TDD, fresh-subagent reviews and a time-boxed prototype profile. Run it with /sdd.",
   "author": { "name": "Ankit Srivastava" },
   "homepage": "https://github.com/ankitsri0102/sdd",
