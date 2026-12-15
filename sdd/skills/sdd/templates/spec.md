@@ -1,0 +1,55 @@
+# Spec: <Feature name>
+
+Status: draft
+Approved-Hash: <set at approval: Spec-Hash from assess-sdd-state.py --stamp>
+Profile: standard
+Owner: <who approves>
+Date: <YYYY-MM-DD>
+<!-- Prototype profile only: Profile: prototype · Timebox: 4h · Started: <YYYY-MM-DDTHH:MM> -->
+
+## Problem
+<Who has what problem today, and the evidence for it. 2–5 sentences.>
+
+## Goals
+- <Outcome that defines success, measurable where possible>
+
+## Non-Goals
+- <Explicitly out of scope; things a reasonable person might assume are included>
+
+## User Stories
+
+### US1 (P1, MVP): <title>
+As a <role>, I want <capability> so that <benefit>.
+
+**Acceptance criteria**
+- AC1.1: Given <state>, when <action>, then <observable result>.
+- AC1.2: Given <invalid input>, when <action>, then <error behavior>.
+
+### US2 (P2): <title>
+...
+
+## Functional Requirements
+- FR-001: The system MUST <testable behavior>. (US1; AC1.1)
+- FR-002: The system MUST NOT <forbidden behavior>. (US1; AC1.2)
+
+## Edge Cases
+- <Empty / invalid / huge / concurrent / dependency-down: the expected behavior for each>
+
+## Constraints
+- <Performance: e.g. p95 < 200 ms at 50 rps>
+- <New project only: Stack: <language, framework, storage, test runner> · Architecture: <one line>>
+- <Compatibility, security, platform, dependency limits>
+
+## Mocked for the prototype
+<Prototype profile only; otherwise delete. Each fake edge and what production needs.>
+- <Auth: fixed demo user. Production: SSO via the company IdP>
+
+## Demo Script
+<Prototype profile only; otherwise delete. 3–8 steps a stakeholder watches, each with AC ids.>
+1. <step> (AC1.1)
+
+## Assumptions
+- <Decisions made without asking, marked (assumed), so they are visible at approval>
+
+## Open Questions
+- [NEEDS CLARIFICATION: <question>]

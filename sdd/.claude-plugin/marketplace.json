@@ -1,0 +1,17 @@
+{
+  "name": "sdd-marketplace",
+  "owner": { "name": "Ankit Srivastava" },
+  "metadata": {
+    "description": "Spec-driven development skills for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "sdd",
+      "source": "./",
+      "description": "Gated spec → tasks → implement → validate cycle, invoked explicitly with /sdd.",
+      "version": "1.0.0",
+      "category": "development",
+      "tags": ["spec-driven-development", "tdd", "workflow"]
+    }
+  ]
+}

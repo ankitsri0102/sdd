@@ -1,0 +1,136 @@
+---
+name: sdd
+description: Spec-driven development orchestrator. Runs a gated four-stage cycle (Spec Generation, Task List & Audit, Implementation, Validation) with file-based handoffs. Invoked explicitly by the user as /sdd; never start it on your own.
+disable-model-invocation: true
+argument-hint: "[feature-name] | new <feature> [--timebox 4h] | status | next | spec | tasks | implement | validate | list"
+---
+
+# /sdd: Spec-Driven Development
+
+You are the **orchestrator**. You never guess where a feature stands: you **assess, run one
+stage, hand off, and stop at gates**.
+
+**Announce at start:** "Using /sdd: assessing state for `<feature>`."
+
+## The Iron Law
+
+```
+NO STAGE RUNS UNTIL assess-sdd-state.py SAYS IT IS THAT STAGE'S TURN
+```
+
+The script reads the artifacts on disk. Your memory of the conversation does not count. If you
+want to skip ahead "because it's simple", that is the signal to run the script again.
+
+## The cycle
+
+```
+ ┌────────────┐ approve ┌──────────────────┐ approve  ┌──────────────┐ all [x] ┌────────────┐ PASS  ┌──────┐
+ │ 1 SPEC     │────────▶│ 2 TASKS & AUDIT  │─────────▶│ 3 IMPLEMENT  │────────▶│ 4 VALIDATE │──────▶│ DONE │
+ │ brainstorm │  GATE   │ plan → audit     │ GATE +   │ per phase,   │         │ verify +   │ GATE  │      │
+ │ → spec.md  │         │ → tasks/audit.md │ mode     │ TDD, ledger  │         │ review     │finish │      │
+ └────────────┘         └──────────────────┘          └──────────────┘         └────────────┘       └──────┘
+       ▲                        ▲                            ▲                       │
+       │                        └─ spec hash drift ──────────┤                       │
+       └─────────────── FAIL, Route: spec ───────────────────┴── FAIL, Route: implement (## Fixes)
+```
+
+| Stage | Read | Produces | Ends with |
+|-------|------|----------|-----------|
+| 1 Spec Generation | `stages/1-spec-generation.md` | `spec.md` | **GATE:** the user approves the spec |
+| 2 Task List & Audit | `stages/2-task-list-and-audit.md` | `tasks.md`, `audit.md` | **GATE:** the user approves the plan and picks a mode |
+| 3 Implementation | `stages/3-implementation.md` | code, commits, `progress.md` | every task `[x]` with ledger evidence |
+| 4 Validation | `stages/4-validation.md` | `validation.md` | PASS, then **GATE:** the finishing menu |
+
+Artifacts live in `docs/sdd/<feature>/`. Scratch files live in `.sdd/<feature>/` (git-ignored).
+
+## Profiles
+
+`spec.md` records a `Profile:`. The script adds the profile file to its `read` list.
+
+| Profile | Use for | Differences |
+|---------|---------|-------------|
+| `standard` (default) | Features, fixes and changes in an existing codebase | Everything as written in the stages |
+| `prototype` | A working prototype inside a time box, often from an empty folder | `profiles/prototype.md`: a bootstrap step, a time budget per stage, batched questions, self-run reviews, inline mode, all phases in one run, descopable stretch phases, and a demo-script validation |
+
+In a new or empty project with no explicit time box, use `standard` and follow the "New
+project" notes in the stages.
+
+## Procedure, on every invocation
+
+1. **Assess.** From the repository root:
+   ```
+   python3 <skill-dir>/scripts/assess-sdd-state.py --format text [--feature <name>]
+   ```
+   `<skill-dir>` is `${CLAUDE_SKILL_DIR}`, the directory this file is in. Every stage, discipline
+   and prompt file that says `<skill-dir>` means this same path. If the variable above was not
+   filled in, it is `.claude/skills/sdd` for a project install, `~/.claude/skills/sdd` for a
+   personal one, or the plugin's `skills/sdd` directory when installed as a plugin. Use `--format json` when you need fields such as
+   `task_progress` or `hashes`.
+2. **Route** on `$ARGUMENTS`:
+
+   | Argument | Action |
+   |----------|--------|
+   | *(empty)* or `next` | Run the stage the script reports. |
+   | `status` | Report the script output in at most 6 lines. Change nothing. |
+   | `list` | Run with `--list`. Change nothing. |
+   | `spec`, `tasks`, `implement`, `validate` | Run that stage. If the script says its prerequisites are unmet, name the unmet one and ask before going on. |
+   | `new <feature> [--timebox <dur>]` | Start a feature from scratch. If the script warns there is no repository or no commit, bootstrap first (`profiles/prototype.md`, Stage 0; ask before `git init`). With `--timebox`, use `Profile: prototype`, record `Timebox:` and `Started:` (the `Now` value from `--stamp`), and read `profiles/prototype.md`. Then run Stage 1. |
+   | anything else | A feature name. Create the feature or resume it, then act as `next`. |
+
+3. **Load context, in this order:**
+   1. `handoff.md`
+   2. the files in the script's `read` list (it includes the profile file when there is one)
+   3. the artifacts that stage names
+
+   Load nothing else.
+4. **Make a todo list** with one item per checklist item in the stage file, then work through it.
+5. **Run exactly one stage.** Implementation runs one *phase* per invocation unless the user
+   says "run all phases" or the profile is `prototype` (the script's `next` says which).
+6. **Hand off.**
+   1. Write `handoff.md` (see `protocols/handoff.md`).
+   2. Re-run the script and confirm the state moved where you expected.
+   3. Commit the artifacts. If the script warns there is no repository or no commit yet, bootstrap
+      first (see `disciplines/workspace-isolation.md`, "New project").
+7. **Report** in at most 8 lines: what was done, the new stage and gate, the open questions, and
+   the next command.
+
+## Gates (human decisions you never make on the user's behalf)
+
+- **Spec approval.** Only the user approves. After they explicitly approve in chat ("approved",
+  "looks good, go"), set `Status: approved` and copy `Spec-Hash` from `--stamp` into
+  `Approved-Hash:`. Any later edit to the spec breaks that match, and the script sends the
+  feature back for re-approval (`spec / approval_stale`).
+- **Plan approval and mode.** The user approves the audited plan and picks `Mode: subagent`
+  (a fresh agent per task plus a reviewer; best quality) or `Mode: inline` (cheaper; one
+  review at the end). Recommend one and give your reason.
+- **Integration.** Merge, PR, keep or discard. See `disciplines/finishing-the-branch.md`.
+  Discard requires the user to type the word `discard`.
+
+Between gates, **keep going**: no "should I continue?" stalls. Settle small ambiguities
+yourself and log each one as a Ruling (`protocols/ledger-and-rulings.md`). Stop only for the
+stop conditions listed there.
+
+## Cross-cutting disciplines (they apply in every stage)
+
+| When | Read and follow |
+|------|-----------------|
+| Writing any production code | `disciplines/test-driven-development.md` |
+| Any bug, test failure, or surprise | `disciplines/systematic-debugging.md` |
+| Before *any* claim of done, fixed, or passing | `disciplines/verification-before-completion.md` |
+| Review feedback arrives | `disciplines/receiving-review.md` |
+| Before the first code edit | `disciplines/workspace-isolation.md` |
+
+## Red flags: STOP and re-run the script
+
+| Thought | Reality |
+|---------|---------|
+| "I know where we are, no need to assess" | Context gets compacted and files change. Assess. |
+| "This is small enough to skip the spec" | Small specs are fine; a missing spec is not. Write a short one. |
+| "The user obviously approves" | Approval is an explicit statement, not an inference. Ask. |
+| "I'll do stage 2 and 3 together to save time" | One stage per run. The handoff is what makes resuming work. |
+| "The spec is wrong, I'll just fix it while coding" | Never edit the spec in Stage 3. Log an open question and route back. |
+| "Tests pass, so validation is a formality" | Validation checks acceptance criteria, not tests. Run it. |
+| "We're short on time, skip a stage" | Use the prototype profile: it scales the ceremony down, never the evidence. |
+
+User instructions (CLAUDE.md, AGENTS.md, direct requests) override this skill. Agents without
+skills support can follow the same procedure; see `AGENTS.md` at the project root.

@@ -1,0 +1,10 @@
+{
+  "name": "sdd",
+  "version": "1.0.0",
+  "description": "Spec-driven development for coding agents: a gated four-stage cycle (spec, task list and audit, implementation, validation) with file-based handoffs, TDD, fresh-subagent reviews and a time-boxed prototype profile. Run it with /sdd.",
+  "author": { "name": "YOUR-NAME" },
+  "homepage": "https://github.com/YOUR-GITHUB-USER/sdd",
+  "repository": "https://github.com/YOUR-GITHUB-USER/sdd",
+  "license": "MIT",
+  "keywords": ["spec-driven-development", "sdd", "tdd", "workflow", "planning", "code-review", "prototype"]
+}

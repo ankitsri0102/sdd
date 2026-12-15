@@ -1,0 +1,145 @@
+# Stage 3: Implementation
+
+**Announce:** "Stage 3: implementing `<phase>` of `<feature>` in `<mode>` mode."
+
+**Goal:** execute `tasks.md` exactly, one phase per invocation. Prove each task with a test you
+watched fail and then pass, and leave a ledger that survives your own forgetting.
+
+```
+THE PLAN ALREADY DID THE THINKING. EXECUTE IT; DON'T REDESIGN IT.
+NO TASK IS [x] WITHOUT A PASSING `sdd-task.py done` RUN.
+```
+
+## Checklist (one todo per item)
+
+1. Read the handoff, the spec, the header of `tasks.md`, and the current phase (`assess` names it)
+2. Workspace isolation (`disciplines/workspace-isolation.md`)
+3. Baseline: run the full test suite and record the result ("none" on a new project)
+4. Resume check: the ledger and `git log` beat memory
+5. Pre-flight: check interfaces across this phase's tasks
+6. Execute each task of the phase (loop below)
+7. Phase checkpoint
+8. Hand off
+
+Load `disciplines/test-driven-development.md` and
+`disciplines/verification-before-completion.md` **before the first task**.
+
+## Setup
+
+- **Branch first.** If you are on main or master, create a feature branch or worktree before
+  the first edit. "Implement it" and "go ahead" are requests to do the work; they are not
+  consent to commit to main.
+- **Baseline.** Run the full suite. If it fails before you have changed anything, stop and
+  report it. Never build on a red baseline without the user's consent.
+  - **New project:** if there is no test runner yet (no project files, or the runner reports
+    "no tests collected"), the baseline is **none**. That is not a red baseline. Record
+    `Baseline: none (new project)` in the handoff and start Phase 1 Setup, which creates the
+    runner and a passing smoke test. From the Phase 1 checkpoint on, the normal rule applies.
+- **Resume.** If `progress.md` exists, the first unchecked task with no `Task T###: complete`
+  line is where you start. Trust the ledger and `git log` over your recollection.
+- **Pre-flight.** Read the Interfaces blocks of the phase's tasks. If two tasks disagree on a
+  name or type, make a ruling before starting and record it:
+  `sdd-task.py ruling <feature> "T005 uses parse_policy (not load_policy) — matches T004 — rename if wrong"`.
+
+## Task loop
+
+```
+start ──▶ implement (TDD) ──▶ verify ──▶ review ──▶ fix loop? ──▶ done ──▶ next task
+```
+
+All commands run from the repository root, with `S=<skill-dir>/scripts`.
+
+1. **Start**: `python3 $S/sdd-task.py start <feature> T00N`. This writes the brief and records BASE.
+2. **Implement**, according to the mode:
+   - **subagent**: dispatch a **fresh** implementer with `prompts/implementer.md`. Pass:
+     - the brief path;
+     - interfaces produced by earlier tasks;
+     - the rulings relevant to this task;
+     - the report path.
+
+     **Never paste session history.** Pick the model explicitly: a cheaper model for
+     mechanical 1–2 file tasks, the standard model for integration, the most capable model
+     for design-heavy tasks. Run implementers **one at a time**, never in parallel.
+   - **inline**: do it yourself, following the steps in order under TDD. Compare each
+     `Expected:` line against the real output.
+3. **Handle the implementer's status**:
+   - `DONE`: continue.
+   - `DONE_WITH_CONCERNS`: read the concerns. Either rule and continue, or fix first.
+   - `NEEDS_CONTEXT`: answer from the spec or plan, then resume the same agent. If the answer is
+     not in the spec, record it as an open question and route to the spec stage.
+   - `BLOCKED`: diagnose (`disciplines/systematic-debugging.md`). Re-dispatch with more context
+     or a stronger model, or stop and report.
+4. **Review**, in subagent mode only. Inline mode is reviewed once, in Stage 4.
+   1. Run `python3 $S/sdd-task.py review <feature> --task T00N` to produce the diff file.
+   2. Dispatch a fresh reviewer with `prompts/task-reviewer.md`. Pass the brief, the report,
+      the diff file, and the Global Constraints verbatim.
+   3. **Do not pre-judge.** If your dispatch says "don't flag X" or "at most Minor", delete that line.
+5. **Fix loop.** It triggers on any spec ❌, any Critical or Important finding, or a gap you
+   confirmed.
+   - Send the findings to the *same* implementer.
+   - After each round, re-review only the fix range.
+   - Cap: 3 rounds. After that, escalate the model once. If it still fails, stop and report;
+     never loop forever.
+   - **Minor** findings are recorded with `sdd-task.py defer`. They are never fixed now.
+6. **Done**:
+   ```
+   python3 $S/sdd-task.py done <feature> T00N --test "<Done-when command>" --note "review clean"
+   ```
+   It runs the command. On exit 0 it checks the box and appends the ledger line. On failure
+   the task stays open: debug it, don't edit the box by hand.
+7. Next task. **Don't ask "should I continue?" between tasks.**
+
+**Prototype profile:** run every remaining phase in this invocation. Check the time box at each
+checkpoint, and descope stretch tasks with `sdd-task.py descope` when behind
+(`profiles/prototype.md`). Never descope a must-have task without asking.
+
+### When reality disagrees with the plan
+
+| Situation | Action |
+|-----------|--------|
+| The output matches `Expected:` | Next step. |
+| Your code is wrong | `disciplines/systematic-debugging.md`. Fix the root cause, not the symptom. |
+| The plan is slightly wrong (a typo, a wrong path, a missing import) | Make the smallest change that works, record a ruling, and continue. |
+| The plan is fundamentally wrong (every path is a guess) | Stop. Record it in the handoff and route to `tasks`. |
+| The spec is wrong or silent on something that matters | Stop. Add an **open question** to the handoff and route to `spec`. **Never edit `spec.md` here.** |
+
+## Phase checkpoint
+
+When every task in the phase is `[x]`:
+
+1. Run the **full** suite, plus the lint and type checks.
+2. Perform the phase's Checkpoint demo.
+3. Record the result in the handoff.
+
+A failing checkpoint means the phase is not done. Debug it.
+
+## Stop conditions (everything else: rule and continue)
+
+1. An irreversible or destructive operation: data deletion, migrations on shared data, force-push.
+2. A security-sensitive action: credentials, permissions, external exposure.
+3. A side effect outside the workspace: pushing a shared branch, publishing, deploying.
+4. A plan or spec broken badly enough that every path is a guess.
+
+## Hand off
+
+Write `handoff.md` with `From: implement`. Use `To: implement` if phases remain, otherwise
+`To: validate`. Include:
+
+- the phase completed and its tasks, each with commit ranges;
+- the rulings made;
+- the deferred minors;
+- deviations from the plan;
+- new helpers or names the next phase will use;
+- blockers.
+
+## Red flags
+
+| Thought | Reality |
+|---------|---------|
+| "I'll write the code, then add tests" | Delete it. Test first. See the TDD discipline. |
+| "The test passed on the first run, great" | It's testing nothing new, or the wrong thing. Fix the test. |
+| "I'll run the full suite at the end instead" | Per-task runs show which task broke what. |
+| "The subagent said it's done" | A report is a claim. The diff and the test run are the evidence. |
+| "I'll quickly tidy this unrelated code too" | Not in the plan, so not in this branch. Note it as deferred. |
+| "Third fix attempt, this one will work" | 3 failed fixes means the architecture is wrong. Stop and discuss. |
+| "I'll tick the box, it obviously works" | Only `sdd-task.py done` ticks boxes. |

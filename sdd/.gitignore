@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.sdd/
+.worktrees/
+.DS_Store
