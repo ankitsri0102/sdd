@@ -35,4 +35,13 @@ When the user asks to "run sdd" or types `/sdd …`:
 - No production code without a failing test first.
 - No claims of done, passing, or fixed without fresh command output.
 - Only `sdd-task.py done` checks a task box.
+- Record each failing test with `sdd-task.py red` before writing production code.
+
+## Guardrail hooks
+
+Claude Code enforces the rules above with `hooks/hooks.json` → `skills/sdd/scripts/sdd-hook.py`.
+Other agents can wire the same script to their own hook system. It reads the event as JSON on
+stdin (`prompt`, `tool_name`, `tool_input`, `cwd`) and is called as
+`sdd-hook.py prompt|pretool|stop|session`. If your agent has no hooks, the rules still hold;
+you are the one enforcing them.
 - Never edit `spec.md` during implementation. Route back through the handoff instead.

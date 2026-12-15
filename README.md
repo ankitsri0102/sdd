@@ -29,6 +29,7 @@ techniques into one orchestrated, four-stage, resumable cycle:
 | The author misses their own gaps | Fresh-context spec reviewer, plan auditor, task reviewer, and final reviewer |
 | Tests written after the fact | TDD Iron Law: watch the test fail first, or delete the code |
 | "Done!" without proof | Verification gate. Only `sdd-task.py done` (which runs the test) can tick a box |
+| Rules in prose get rationalized away | Claude Code hooks enforce the Iron Laws: logged approvals, a RED run before production code, no spec edits in Stage 3 |
 | Loses its place after compaction | `assess-sdd-state.py` derives state from files; handoff and ledger carry the context |
 | Silent drift when the spec changes | Content hashes (`Spec-Hash`, `Tasks-Hash`, `Tasks-State`, `Commit`) |
 | Stalls ("should I continue?") or overreaches | Rulings for small calls, an explicit list of stop conditions, three human gates |
@@ -41,6 +42,7 @@ techniques into one orchestrated, four-stage, resumable cycle:
 .claude-plugin/
 ├── plugin.json                  plugin manifest (name: sdd)
 └── marketplace.json             this repo is also a one-plugin marketplace
+hooks/hooks.json                 guardrail hooks (installed with the plugin)
 skills/sdd/
 ├── SKILL.md                     orchestrator (/sdd): assess → route → one stage → handoff
 ├── stages/                      1-spec-generation · 2-task-list-and-audit · 3-implementation · 4-validation
@@ -53,7 +55,8 @@ skills/sdd/
 ├── templates/                   spec · tasks · audit · validation · handoff
 └── scripts/
     ├── assess-sdd-state.py      read-only state machine (the source of truth)
-    └── sdd-task.py              start / done / review / ruling / defer / descope
+    ├── sdd-task.py              start / red / done / review / ruling / defer / descope
+    └── sdd-hook.py              Claude Code hooks: approvals, guards, handoff check, state restore
 tests/test_scripts.py            end-to-end state-machine tests (temporary git repos)
 evals/pressure-scenarios.md      behavioral tests for the skill text itself
 AGENTS.md                        how non-Claude agents run the same workflow
@@ -108,6 +111,26 @@ To make it available to a whole team, add it to the repo's `.claude/settings.jso
 Add `.sdd/` to the target repo's `.gitignore`. Requires Python 3.8+ and git; no other
 dependencies. In an empty folder, `/sdd new` offers to run `git init` and make the first commit.
 
+## Guardrails (hooks)
+
+The plugin installs four Claude Code hooks. They do nothing in a repository without `docs/sdd/`,
+or once every feature there is done.
+
+| Hook | What it does |
+|------|--------------|
+| `UserPromptSubmit` | When *your* message approves ("approved", "lgtm", "looks good"; not "not approved"), it logs the current Spec-Hash or Tasks-Hash to `.sdd/approvals.jsonl`. From then on `assess` rejects any `Approved-Hash` or `Mode` with no matching entry, so the agent can't approve on your behalf. Approvals stamped before the hooks were installed are kept as `baseline` entries. |
+| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt). **Asks:** code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
+| `Stop` | Blocks ending the turn once if spec, tasks, audit, progress or validation changed after `handoff.md`. |
+| `SessionStart` (resume, compact) | Re-adds the `assess` summary as context, marked as context only. |
+
+`SDD_GUARD=off` turns off the blocking hooks; approvals are still logged. A hook that crashes
+allows the call and prints the error. These hooks raise the cost of skipping a step; they are
+not a sandbox, since an agent can still write files through an interpreter. Every review
+package therefore includes the RED run, so a reviewer can spot a faked one.
+
+Plain-skill installs can wire the same hooks in `.claude/settings.json`: copy `hooks/hooks.json`
+and replace `${CLAUDE_PLUGIN_ROOT}/skills/sdd` with the skill's path.
+
 ## Use
 
 ```
@@ -155,11 +178,13 @@ claude plugin validate .                 # manifest and marketplace check
 | spec / no_feature, missing | Nothing yet | Brainstorm, then write the spec |
 | spec / draft | Open questions or not approved | Clarify, review, **user approves** |
 | spec / approval_unstamped, approval_stale | Approved without `Approved-Hash`, or edited since approval | **User re-approves**, stamp `Approved-Hash` |
+| spec / approval_unlogged | Stamped, but no matching approval from the user in `.sdd/approvals.jsonl` (hooks only) | **User approves in chat** |
 | spec / revision_requested | Validation found a requirement gap | Revise, re-approve |
 | tasks / missing, empty, unstamped | No usable plan | Write the plan, stamp it |
 | tasks / drift | The spec changed since planning | Reconcile, re-audit |
 | tasks / audit_pending, audit_stale, audit_failed | Plan not audited, or failed | Run a fresh audit |
 | tasks / awaiting_approval | Audited | **User approves and picks a mode** |
+| tasks / plan_approval_unlogged | Mode set, but no logged approval of this plan (hooks only) | **User approves in chat** |
 | implement / in_progress | Open tasks (one phase per run; all phases in prototype) | TDD loop via `sdd-task.py` |
 | implement / fixes_needed | Validation failed, no fix tasks yet | Add `## Fixes` tasks |
 | validate / pending, stale | Everything checked, or the code changed since validation | Gates, review, evidence matrix |

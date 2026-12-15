@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "sdd" / "scripts"
 ASSESS = SCRIPTS / "assess-sdd-state.py"
 TASK = SCRIPTS / "sdd-task.py"
+HOOK = SCRIPTS / "sdd-hook.py"
 
 TASKS_MD = """# Tasks: demo
 Spec: spec.md
@@ -37,7 +38,9 @@ Mode: {mode}
 """
 
 
-class SddFlow(unittest.TestCase):
+class FlowBase(unittest.TestCase):
+    """A throwaway git repo with docs/sdd/demo/, plus helpers to walk the state machine."""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="sdd-test-"))
         self.feat = self.tmp / "docs" / "sdd" / "demo"
@@ -93,7 +96,8 @@ class SddFlow(unittest.TestCase):
         self.write("handoff.md", "From: tasks\nTo: implement\n## Open questions\n- none\n")
         self.commit("plan")
 
-    # tests
+
+class SddFlow(FlowBase):
     def test_no_feature(self):
         shutil.rmtree(self.feat)
         self.assertStage("spec", "no_feature")
@@ -270,6 +274,218 @@ class SddFlow(unittest.TestCase):
         self.assertEqual(self.run_py(ASSESS, "--feature", "../x", check=False).returncode, 2)
 
 
+class Guardrails(FlowBase):
+    """sdd-hook.py (Claude Code hooks), the approval log, and the RED evidence of sdd-task.py."""
+
+    def hook(self, event, payload=None, env=None):
+        data = dict({"cwd": str(self.tmp), "session_id": "s1"}, **(payload or {}))
+        r = subprocess.run([sys.executable, str(HOOK), event], cwd=self.tmp, input=json.dumps(data),
+                           capture_output=True, text=True, env=dict(os.environ, **(env or {})))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("internal error", r.stderr)
+        return r.stdout.strip()
+
+    def decision(self, tool, env=None, **tool_input):
+        out = self.hook("pretool", {"tool_name": tool, "tool_input": tool_input}, env)
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow"
+
+    def say(self, prompt):
+        return self.hook("prompt", {"prompt": prompt})
+
+    def logged_plan(self, mode="inline", tasks_md=TASKS_MD):
+        """An approved plan, with the user's approvals in the log."""
+        self.say("hello")  # creates the log, so approvals are enforced from here on
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")
+        self.say("approved")
+        self.approve("# Spec\nStatus: approved\n- FR-001: MUST work\n")
+        self.write("tasks.md", tasks_md.format(spec_hash=self.stamp()["Spec-Hash"], mode="<pick>"))
+        st = self.stamp()
+        self.write("audit.md", "Verdict: PASS\nSpec-Hash: %s\nTasks-Hash: %s\n" % (st["Spec-Hash"], st["Tasks-Hash"]))
+        self.say("looks good, %s mode" % mode)
+        self.write("tasks.md", tasks_md.format(spec_hash=st["Spec-Hash"], mode=mode))
+        self.write("handoff.md", "From: tasks\nTo: implement\n## Open questions\n- none\n")
+        self.commit("plan")
+
+    # approvals
+    def test_self_stamped_spec_approval_is_rejected(self):
+        self.say("let's start")
+        self.write("spec.md", "# Spec\nStatus: draft\nbody\n")
+        self.say("this is not approved yet")
+        self.approve("# Spec\nStatus: approved\nbody\n")
+        s = self.assertStage("spec", "approval_unlogged")
+        self.assertTrue(s["approvals"]["enforced"])
+        self.assertIn("recorded the user's approval of the spec", self.say("Approved."))
+        self.assertStage("tasks", "missing")
+
+    def test_approval_binds_to_the_exact_text(self):
+        self.say("hi")
+        self.write("spec.md", "# Spec\nStatus: draft\nv1\n")
+        self.say("lgtm")
+        self.approve("# Spec\nStatus: approved\nv2 changed after approval\n")
+        self.assertStage("spec", "approval_unlogged")
+
+    def test_plan_choice_needs_a_logged_approval(self):
+        self.logged_plan()
+        self.assertStage("implement", "in_progress")
+        bad = TASKS_MD.replace("T002: add feature", "T002: add a different feature")
+        self.write("tasks.md", bad.format(spec_hash=self.stamp()["Spec-Hash"], mode="inline"))
+        st = self.stamp()
+        self.write("audit.md", "Verdict: PASS\nSpec-Hash: %s\nTasks-Hash: %s\n" % (st["Spec-Hash"], st["Tasks-Hash"]))
+        self.assertStage("tasks", "plan_approval_unlogged")
+
+    def test_installing_hooks_keeps_work_in_flight(self):
+        self.approved_plan()  # stamped before any hook ran
+        self.say("hi")
+        log = (self.tmp / ".sdd/approvals.jsonl").read_text()
+        self.assertEqual(log.count('"baseline": true'), 2)
+        self.assertStage("implement", "in_progress")
+
+    def test_no_log_means_stamps_are_trusted(self):
+        self.approved_plan()
+        self.assertFalse(self.assertStage("implement", "in_progress")["approvals"]["enforced"])
+
+    # pretool: artifacts
+    def test_spec_is_frozen_during_implementation(self):
+        self.logged_plan()
+        spec = str(self.feat / "spec.md")
+        self.assertEqual(self.decision("Edit", file_path=spec, old_string="a", new_string="b"), "deny")
+        self.write("handoff.md", "From: implement\nTo: spec\n## Open questions\n- dates: ISO or epoch?\n")
+        self.assertEqual(self.decision("Edit", file_path=spec, old_string="a", new_string="b"), "allow")
+
+    def test_task_boxes_are_not_hand_edited(self):
+        self.logged_plan()
+        tasks = str(self.feat / "tasks.md")
+        self.assertEqual(self.decision("Edit", file_path=tasks, old_string="- [ ] **T001",
+                                       new_string="- [x] **T001"), "deny")
+        self.assertEqual(self.decision("Edit", file_path=tasks, old_string="stdlib only",
+                                       new_string="stdlib only, py3.8"), "allow")
+        content = (self.feat / "tasks.md").read_text().replace("- [ ] **T002", "- [-] **T002")
+        self.assertEqual(self.decision("Write", file_path=tasks, content=content), "deny")
+        self.assertEqual(self.decision("Bash", command="sed -i '' 's/\\[ \\] \\*\\*T001/[x] **T001/' "
+                                                       "docs/sdd/demo/tasks.md"), "deny")
+
+    def test_evidence_files_are_write_protected(self):
+        self.logged_plan()
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / ".sdd/approvals.jsonl"), content="{}"),
+                         "deny")
+        self.assertEqual(self.decision("Bash", command="echo '{}' >> .sdd/approvals.jsonl"), "deny")
+        self.assertEqual(self.decision("Bash", command="cat .sdd/demo/T001/tests.log 2>/dev/null"), "allow")
+
+    # pretool: code
+    def test_no_code_before_the_plan_is_approved(self):
+        self.say("hi")
+        self.write("spec.md", "# Spec\nStatus: draft\n")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "src/app.py"), content="x"), "deny")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "README.md"), content="x"), "allow")
+        self.assertEqual(self.decision("Write", env={"SDD_GUARD": "off"}, file_path=str(self.tmp / "src/app.py"),
+                                       content="x"), "allow")
+
+    def test_tdd_order_is_enforced(self):
+        self.logged_plan()
+        code, test = str(self.tmp / "src/app.py"), str(self.tmp / "tests/test_app.py")
+        self.assertEqual(self.decision("Write", file_path=code, content="x"), "deny")  # no task started
+        self.run_py(TASK, "start", "demo", "T001")
+        self.assertEqual(self.decision("Write", file_path=test, content="x"), "allow")
+        self.assertEqual(self.decision("Write", file_path=code, content="x"), "deny")  # no RED yet
+        self.run_py(TASK, "red", "demo", "T001", "--test", "python3 -c 'import sys; sys.exit(3)'")
+        self.assertEqual(self.decision("Write", file_path=code, content="x"), "allow")
+        self.git("switch", "-q", "-c", "main")
+        self.assertEqual(self.decision("Write", file_path=code, content="x"), "ask")
+
+    def test_check_tasks_need_no_red(self):
+        self.logged_plan(tasks_md=TASKS_MD.replace(
+            "  - **Done when:** `true` exits 0\n\n## Phase 2", "  - **Check:** `true`\n\n## Phase 2"))
+        self.run_py(TASK, "start", "demo", "T001")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "pyproject.py"), content="x"), "allow")
+
+    def test_destructive_commands_ask(self):
+        self.logged_plan()
+        for cmd in ("git push --force origin feature", "git push origin main", "git reset --hard HEAD~1",
+                    "rm -rf src", "git clean -fdx", "npm publish"):
+            self.assertEqual(self.decision("Bash", command=cmd), "ask", cmd)
+        for cmd in ("rm -rf .sdd/demo/T001", "git push origin feature", "python3 -m pytest", "ls -la"):
+            self.assertEqual(self.decision("Bash", command=cmd), "allow", cmd)
+
+    def test_inert_without_sdd(self):
+        shutil.rmtree(self.tmp / "docs")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "allow")
+        self.assertEqual(self.decision("Bash", command="git push --force"), "allow")
+        self.assertEqual(self.hook("stop"), "")
+        self.assertFalse((self.tmp / ".sdd" / "approvals.jsonl").exists())
+
+    def test_inert_when_all_features_are_done(self):
+        self.approved_plan()
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "deny")
+        st = self.stamp()
+        tasks = (self.feat / "tasks.md").read_text().replace("- [ ]", "- [x]")
+        self.write("tasks.md", tasks)
+        self.write("progress.md", "- Task T001: complete\n- Task T002: complete\n")
+        st = self.stamp()
+        self.write("validation.md", "Verdict: PASS\nRoute: none\nSpec-Hash: %s\nTasks-State: %s\nCommit: %s\n"
+                   "Integration: pr\n" % (st["Spec-Hash"], st["Tasks-State"], st["Commit"]))
+        self.assertStage("done", "done")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "allow")
+
+    # stop and session
+    def test_stop_requires_a_fresh_handoff(self):
+        self.logged_plan()
+        hand = self.feat / "handoff.md"
+        os.utime(hand, (1000, 1000))
+        out = json.loads(self.hook("stop"))
+        self.assertEqual(out["decision"], "block")
+        self.assertEqual(self.hook("stop", {"stop_hook_active": True}), "")
+        os.utime(hand, None)
+        self.assertEqual(self.hook("stop"), "")
+
+    def test_session_restores_state(self):
+        self.logged_plan()
+        out = self.hook("session", {"source": "compact"})
+        self.assertIn("stage   : implement (in_progress)", out)
+        self.assertIn("don't start or continue", out)
+
+    def test_hook_fails_open(self):
+        r = subprocess.run([sys.executable, str(HOOK), "pretool"], cwd=self.tmp, input="not json",
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertIn("internal error, allowing", r.stderr)
+
+    # sdd-task.py red / done / review
+    def test_red_evidence_flows_to_ledger_and_review(self):
+        self.approved_plan()
+        self.run_py(TASK, "start", "demo", "T001")
+        self.assertEqual(self.run_py(TASK, "red", "demo", "T001", "--test", "true", check=False).returncode, 1)
+        r = self.run_py(TASK, "red", "demo", "T001", "--test", "false", check=False)
+        self.assertIn("fails without testing anything", r.stderr)
+        self.run_py(TASK, "red", "demo", "T001", "--test", "python3 -c 'raise SystemExit(4)'")
+        (self.tmp / "a.py").write_text("x = 1\n")
+        self.commit("T001")
+        diff = json.loads(self.run_py(TASK, "review", "demo", "--task", "T001").stdout)["diff_file"]
+        self.assertIn("RED evidence (the failing run", (self.tmp / diff).read_text())
+        self.run_py(TASK, "done", "demo", "T001", "--test", "true")
+        self.assertIn("red: `python3 -c 'raise SystemExit(4)'` → exit 4", (self.feat / "progress.md").read_text())
+        ev = json.loads((self.tmp / ".sdd/demo/T001/evidence.json").read_text())
+        self.assertEqual((ev["exit"], ev["red"]["exit"]), (0, 4))
+
+    def test_red_waiver_is_a_ruling(self):
+        self.approved_plan()
+        self.assertEqual(self.run_py(TASK, "red", "demo", "T001", "--waive", "x", check=False).returncode, 1)
+        self.run_py(TASK, "start", "demo", "T001")
+        self.run_py(TASK, "red", "demo", "T001", "--waive", "generated client code")
+        r = self.run_py(TASK, "done", "demo", "T001", "--test", "true")
+        self.assertNotIn("no RED record", r.stderr)
+        ledger = (self.feat / "progress.md").read_text()
+        self.assertIn("Ruling: T001 has no failing-test step — generated client code", ledger)
+        self.assertIn("red: waived", ledger)
+        self.assertEqual(self.state()["ledger"]["rulings"], 1)
+
+    def test_done_without_red_warns(self):
+        self.approved_plan()
+        self.run_py(TASK, "start", "demo", "T001")
+        r = self.run_py(TASK, "done", "demo", "T001", "--test", "true")
+        self.assertIn("no RED record", r.stderr)
+        self.assertIn("red: none", (self.feat / "progress.md").read_text())
+
+
 class Greenfield(unittest.TestCase):
     """A brand-new project: no repo at first, then a repo with no commits."""
 
@@ -361,6 +577,15 @@ class PluginPackaging(unittest.TestCase):
         self.assertIn("disable-model-invocation: true", front)
         self.assertIn("argument-hint:", front)
         self.assertIn("${CLAUDE_SKILL_DIR}", text)
+
+    def test_hooks_manifest(self):
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]
+        self.assertEqual(set(hooks), {"UserPromptSubmit", "PreToolUse", "Stop", "SessionStart"})
+        for groups in hooks.values():
+            for g in groups:
+                for h in g["hooks"]:
+                    script = h["command"].split('"')[1].replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT))
+                    self.assertTrue(Path(script).is_file(), h["command"])
 
     def test_no_stale_install_paths(self):
         for path in [ROOT / "README.md", ROOT / "AGENTS.md", *(ROOT / "skills").rglob("*.md")]:

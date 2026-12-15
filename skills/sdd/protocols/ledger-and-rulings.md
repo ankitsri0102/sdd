@@ -9,7 +9,8 @@ Lines are appended **only** by `scripts/sdd-task.py`:
 
 | Line | Written by | Meaning |
 |------|------------|---------|
-| `- Task T004: complete (commits a1b2c3d..e4f5a6b, tests: \`cmd\` → exit 0 — 12 passed) review clean` | `done` | Verified completion, with evidence |
+| `- Task T004: complete (commits a1b2c3d..e4f5a6b, red: \`cmd\` → exit 1, tests: \`cmd\` → exit 0 — 12 passed) review clean` | `done` | Verified completion, with evidence. `red:` is the failing run recorded by `sdd-task.py red` (`waived` or `none` otherwise) |
+| `- Ruling: T004 has no failing-test step — <reason> — …` | `red --waive` | A TDD exception the user agreed to |
 | `- Ruling: <decision> — <why> — <cost if wrong>` | `ruling` | A judgment call made without asking |
 | `- Deferred: <minor finding>` | `defer` | A Minor review finding left for later |
 | `- Descoped: T009 — <reason>` | `descope` | A stretch task dropped to fit a time box (prototype profile); the box becomes `[-]` |

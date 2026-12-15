@@ -50,7 +50,11 @@ start ──▶ implement (TDD) ──▶ verify ──▶ review ──▶ fix 
 All commands run from the repository root, with `S=<skill-dir>/scripts`.
 
 1. **Start**: `python3 $S/sdd-task.py start <feature> T00N`. This writes the brief and records BASE.
-2. **Implement**, according to the mode:
+2. **Implement**, according to the mode. Either way, the first step is the failing test, recorded with
+   `python3 $S/sdd-task.py red <feature> T00N --test "<the new test's command>"`. It refuses a
+   command that passes. `**Check:**` tasks skip it; any other exception the user agreed to is
+   recorded with `--waive "<reason>"`. With the SDD hooks installed, production code edits are
+   blocked until this RED record exists.
    - **subagent**: dispatch a **fresh** implementer with `prompts/implementer.md`. Pass:
      - the brief path;
      - interfaces produced by earlier tasks;
@@ -143,3 +147,4 @@ Write `handoff.md` with `From: implement`. Use `To: implement` if phases remain,
 | "I'll quickly tidy this unrelated code too" | Not in the plan, so not in this branch. Note it as deferred. |
 | "Third fix attempt, this one will work" | 3 failed fixes means the architecture is wrong. Stop and discuss. |
 | "I'll tick the box, it obviously works" | Only `sdd-task.py done` ticks boxes. |
+| "The hook blocked me, I'll write the file another way" | The block is the rule speaking. Do the step it names. |

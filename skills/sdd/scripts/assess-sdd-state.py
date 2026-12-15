@@ -22,6 +22,11 @@ Usage:
 Profiles (spec.md `Profile:`): standard (default) or prototype. A prototype spec carries
 `Timebox: 4h` and `Started: <ISO time>`; the script then reports elapsed/remaining time and
 warns when the current stage is past its share of the box. SDD_NOW=<ISO time> overrides "now".
+
+Approval log: when .sdd/approvals.jsonl exists (the SDD hooks create it and append an entry each
+time the user's own chat message approves), an Approved-Hash or a chosen Mode only counts if the
+log holds a user approval of exactly that Spec-Hash or Tasks-Hash. Without the file (no hooks),
+the stamps are trusted as before.
 """
 from __future__ import annotations
 
@@ -211,6 +216,22 @@ def timebox(spec, stage):
     return tb
 
 
+def load_approvals(feature):
+    """{(kind, hash)} the user approved for feature, or None when no approval log exists."""
+    text = read(Path(".sdd") / "approvals.jsonl")
+    if text is None:
+        return None
+    got = set()
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("feature") == feature:
+            got.add((str(e.get("kind")), str(e.get("hash")).lower()))
+    return got
+
+
 def features(root: Path):
     if not root.is_dir():
         return []
@@ -229,7 +250,8 @@ def assess(root: Path, feature):
     out = {"feature": name, "root": str(root), "other_features": [f for f in feats if f != name],
            "stage": None, "status": None, "gate": None, "next_action": None,
            "read": [], "warnings": [], "task_progress": None, "ledger": None,
-           "handoff": None, "hashes": {}, "git": g, "artifacts": {}, "profile": None, "timebox": None}
+           "handoff": None, "hashes": {}, "git": g, "artifacts": {}, "profile": None, "timebox": None,
+           "approvals": {"enforced": False}}
     spec = None
 
     def finish(stage, status, action, read=(), gate=None):
@@ -283,6 +305,8 @@ def assess(root: Path, feature):
     out["artifacts"] = {n: t is not None for n, t in files.items()}
     spec, tasks, audit, ledger_t, val, hand = (files[n] for n in
         ("spec.md", "tasks.md", "audit.md", "progress.md", "validation.md", "handoff.md"))
+    appr = load_approvals(name)
+    out["approvals"]["enforced"] = appr is not None
 
     if hand is not None:
         oq = re.search(r"^##\s*Open questions\s*$(.*?)(?=^##\s|\Z)", hand, re.I | re.M | re.S)
@@ -323,6 +347,11 @@ def assess(root: Path, feature):
                       "spec.md changed after it was approved (Approved-Hash mismatch). Set Status: draft, show the "
                       "user what changed, and get explicit re-approval before planning.",
                       gate="user re-approves spec")
+    if appr is not None and ("spec", sh) not in appr:
+        return finish("spec", "approval_unlogged",
+                      "Approved-Hash matches the spec, but .sdd/approvals.jsonl has no approval of this text in the "
+                      "user's own words (the SDD hook records it). Set Status: draft, show the user the spec, and ask "
+                      "them to approve it in chat.", gate="user approves spec")
 
     # ---- Stage 2: tasks & audit
     if tasks is None:
@@ -351,6 +380,11 @@ def assess(root: Path, feature):
     if mode not in ("subagent", "inline"):
         return finish("tasks", "awaiting_approval", "Present the audited plan and ask the user to approve it and "
                       "choose Mode: subagent or inline. Record their choice in tasks.md.",
+                      gate="user approves plan and picks mode")
+    if appr is not None and ("plan", ph) not in appr:
+        return finish("tasks", "plan_approval_unlogged",
+                      "Mode is set, but .sdd/approvals.jsonl has no approval of this plan (Tasks-Hash %s) in the user's "
+                      "own words. Present the audited plan and ask the user to approve it in chat." % ph,
                       gate="user approves plan and picks mode")
 
     # ---- Stage 3: implement

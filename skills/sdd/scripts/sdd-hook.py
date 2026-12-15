@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""sdd-hook — Claude Code hooks that turn SDD's Iron Laws into harness rules.
+
+Python 3.8+ stdlib only. Wired up by hooks/hooks.json at the plugin root:
+
+  sdd-hook.py prompt    UserPromptSubmit  When the user's own message approves, log the current Spec-Hash
+                                          (features in the spec stage) or Tasks-Hash (audited plans) to
+                                          .sdd/approvals.jsonl. assess-sdd-state.py accepts only logged
+                                          approvals once that file exists.
+  sdd-hook.py pretool   PreToolUse        Deny: spec.md edits during implementation, hand-ticked task boxes,
+                                          writes to evidence files, production code outside Stage 3 or before
+                                          a RED run. Ask: code edits on a main branch, destructive or shared
+                                          operations (force-push, hard reset, rm -r, publish, DROP TABLE).
+  sdd-hook.py stop      Stop              Block ending the turn once when SDD artifacts changed after handoff.md.
+  sdd-hook.py session   SessionStart      After resume or compaction, re-inject the assess summary as context.
+
+The hooks do nothing unless the repository has an SDD root (docs/sdd, or SDD_ROOT) holding a
+feature that is not done. SDD_GUARD=off turns off pretool and stop; approvals are still logged.
+An internal error fails open (the tool call is allowed) and is reported on stderr.
+
+These rules raise the cost of skipping a step; they are not a sandbox. A determined agent can
+still write files through an interpreter. Reviewers see the RED evidence in every review package.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+APPROVALS = Path(".sdd") / "approvals.jsonl"
+
+CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
+            ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".scala", ".ex", ".exs", ".dart",
+            ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl"}
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|testing)/|(^|/)test_[^/]+$|_test\.[^/]+$|"
+                       r"\.(test|spec)\.[^/]+$|(^|/)conftest\.py$|Tests?\.[^/.]+$", re.I)
+EVIDENCE_NAMES = {"approvals.jsonl", "red.json", "red.log", "evidence.json", "tests.log"}
+CHECKED_BOX = re.compile(r"^\s*-\s*\[[xX-]\]\s+\**\s*(T\d{3,})\b", re.M)
+
+APPROVE_WORDS = r"(approved?|lgtm|looks good|go ahead|ship it|sounds good)"
+APPROVE = re.compile(r"\b%s\b" % APPROVE_WORDS, re.I)
+NEGATED = re.compile(r"(\b(not|never|no)\b|n't)[\w\s,]{0,20}?\b%s\b" % APPROVE_WORDS, re.I)
+
+PROTECTED_CMD = re.compile(r"approvals\.jsonl|red\.(json|log)|evidence\.json|tests\.log")
+WRITE_CMD = re.compile(r"(?<![0-9&])>|\btee\b|\bmv\b|\bcp\b|\brm\b|\b(sed|perl)\b[^|;&]*\s-i|\bpython|\bnode\b|"
+                       r"\btruncate\b|\bln\b|\bdd\b")
+TASKS_BOX_CMD = re.compile(r"((?<![0-9&])>>?\s*\S*tasks\.md|\btee\b[^|;&]*tasks\.md|"
+                           r"\b(sed|perl)\b[^|;&]*\s-i[^|;&]*tasks\.md)")
+ASK_CMD = [
+    (r"\bgit\s+push\b[^|;&]*(\s--force(-with-lease)?\b|\s-f\b)", "force-push"),
+    (r"\bgit\s+push\b[^|;&]*\b(main|master|trunk)\b", "a push to a main branch"),
+    (r"\bgit\s+reset\b[^|;&]*--hard\b", "a hard reset"),
+    (r"\bgit\s+clean\s+-[a-zA-Z]*f", "git clean"),
+    (r"\bgit\s+branch\b[^|;&]*\s-D\b", "force-deleting a branch"),
+    (r"\b(drop\s+(table|database|schema)|truncate\s+table)\b", "destructive SQL"),
+    (r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bgh\s+release\s+create\b",
+     "publishing"),
+]
+SAFE_RM_PREFIXES = (".sdd/", "/tmp/", "/private/tmp/")
+
+
+def load_assess():
+    spec = importlib.util.spec_from_file_location("sdd_assess", HERE / "assess-sdd-state.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+A = load_assess()
+
+
+class Repo:
+    """The SDD view of the repository the hook fired in. Changes the process cwd to its top level."""
+
+    def __init__(self, data):
+        cwd = data.get("cwd") or os.getcwd()
+        r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        self.top = Path(r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else cwd).resolve()
+        os.chdir(self.top)
+        self.root = Path(os.environ.get("SDD_ROOT", "docs/sdd"))
+        self._states = {}
+
+    def enabled(self):
+        return self.root.is_dir()
+
+    def state(self, feature):
+        if feature not in self._states:
+            self._states[feature] = A.assess(self.root, feature)
+        return self._states[feature]
+
+    def active(self):
+        """States of the features that are not done, most recent first."""
+        return [s for s in (self.state(f) for f in A.features(self.root)) if s["stage"] != "done"]
+
+    def rel(self, path):
+        """Path relative to the repo top as a posix string, or None when outside the repo."""
+        if not path:
+            return None
+        p = Path(path)
+        p = (p if p.is_absolute() else self.top / p).resolve()
+        try:
+            return p.relative_to(self.top).as_posix()
+        except ValueError:
+            return None
+
+    def feature_file(self, rel):
+        """(feature, filename) when rel is <root>/<feature>/<file>, else None."""
+        parts = Path(rel).parts
+        root = self.root.parts
+        if len(parts) == len(root) + 2 and parts[:len(root)] == root:
+            return parts[-2], parts[-1]
+        return None
+
+    def ensure_approval_log(self):
+        """Create the approval log so assess enforces it from the first message on. Approvals stamped
+        before the hooks were installed are carried over as `baseline` entries, so work in flight
+        is not sent back to its gates."""
+        if APPROVALS.exists():
+            return
+        lines = []
+        for s in (self.state(f) for f in A.features(self.root)):
+            passed = {"spec": [], "tasks": ["spec"]}.get(s["stage"], ["spec", "plan"])
+            for kind in passed:
+                h = s["hashes"].get(kind)
+                if h:
+                    lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"),
+                                             "feature": s["feature"], "kind": kind, "hash": h, "baseline": True,
+                                             "prompt": "(approved before the SDD hooks were installed)"}))
+        self._states.clear()
+        APPROVALS.parent.mkdir(parents=True, exist_ok=True)
+        APPROVALS.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- UserPromptSubmit
+def on_prompt(repo, data):
+    repo.ensure_approval_log()
+    prompt = data.get("prompt") or ""
+    if not APPROVE.search(prompt) or NEGATED.search(prompt):
+        return
+    logged = []
+    for s in repo.active():
+        kind = None
+        if s["stage"] == "spec" and s["hashes"].get("spec"):
+            kind, h = "spec", s["hashes"]["spec"]
+        elif s["stage"] == "tasks" and s["status"] in ("awaiting_approval", "plan_approval_unlogged"):
+            kind, h = "plan", s["hashes"]["plan"]
+        if kind:
+            entry = {"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": s["feature"],
+                     "kind": kind, "hash": h, "session": data.get("session_id"), "prompt": prompt[:300]}
+            with APPROVALS.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+            logged.append("%s of `%s` (%s-hash %s)" % (kind, s["feature"], "Spec" if kind == "spec" else "Tasks", h))
+    if logged:
+        print("SDD hook: recorded the user's approval of the %s in .sdd/approvals.jsonl. If the user meant to "
+              "approve, stamp it as the stage describes; otherwise ignore this." % "; ".join(logged))
+
+
+# ---------------------------------------------------------------- PreToolUse
+def decide(decision, reason):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                             "permissionDecisionReason": "SDD guard: " + reason}}))
+    return True
+
+
+def checked(text):
+    return set(CHECKED_BOX.findall(text or ""))
+
+
+def edit_pairs(tool, inp):
+    """(old, new) text pairs for an edit tool call."""
+    if tool == "MultiEdit":
+        return [(e.get("old_string", ""), e.get("new_string", "")) for e in inp.get("edits") or []]
+    if tool == "Edit":
+        return [(inp.get("old_string", ""), inp.get("new_string", ""))]
+    return []
+
+
+def guard_tasks(repo, rel, tool, inp):
+    if tool == "Write":
+        try:
+            before = (repo.top / rel).read_text(encoding="utf-8")
+        except OSError:
+            before = ""
+        ticked = checked(inp.get("content")) - checked(before)
+    else:
+        ticked = set()
+        for old, new in edit_pairs(tool, inp):
+            ticked |= checked(new) - checked(old)
+    if ticked:
+        return decide("deny", "only `sdd-task.py done` (which runs the test) may check a task box, and only "
+                              "`sdd-task.py descope` may mark one [-]. Blocked hand edit of %s."
+                      % ", ".join(sorted(ticked)))
+    return False
+
+
+def guard_spec(repo, feature):
+    s = repo.state(feature)
+    if s["stage"] in ("implement", "validate") and (s["handoff"] or {}).get("to") != "spec":
+        return decide("deny", "never edit spec.md during %s. Record an open question in handoff.md, set "
+                              "`To: spec`, and stop for the user." % s["stage"])
+    return False
+
+
+def task_needs_no_red(repo, feature, task):
+    """True when the plan marks the task as a `**Check:**` task (TDD exception approved with the plan)."""
+    try:
+        lines = (repo.root / feature / "tasks.md").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    start = next((i for i, l in enumerate(lines) if re.match(r"^\s*-\s*\[.\]\s+\**\s*%s\b" % task, l)), None)
+    if start is None:
+        return False
+    for l in lines[start + 1:]:
+        if re.match(r"^\s*-\s*\[.\]\s+\**\s*T\d{3,}\b", l) or re.match(r"^#{1,3}\s", l):
+            break
+        if re.search(r"\*\*Check:\*\*", l):
+            return True
+    return False
+
+
+def guard_code(repo, rel):
+    if Path(rel).suffix.lower() not in CODE_EXT:
+        return False
+    active = repo.active()
+    if not active:
+        return False
+    impl = [s for s in active if s["stage"] == "implement"]
+    if not impl:
+        s = active[0]
+        why = {"spec": "the spec is not approved yet", "tasks": "the plan is not approved yet",
+               "validate": "validation does not change code (add a FIX task under ## Fixes instead)"}
+        return decide("deny", "no code while `%s` is in the %s stage: %s. If this edit has nothing to do with "
+                              "SDD, the user can set SDD_GUARD=off." % (s["feature"], s["stage"],
+                                                                         why.get(s["stage"], "")))
+    started, ready = [], []
+    for s in impl:
+        for t in s["task_progress"]["open_ids"]:
+            work = Path(".sdd") / s["feature"] / t
+            if (work / "base").exists():
+                started.append("%s/%s" % (s["feature"], t))
+                if (work / "red.json").exists() or task_needs_no_red(repo, s["feature"], t):
+                    ready.append(t)
+    if not started:
+        return decide("deny", "no task is started. Run `sdd-task.py start <feature> <task>` before editing code.")
+    if not ready and not TEST_PATH.search(rel):
+        return decide("deny", "TDD: production code before a failing test (%s). Write the test, then record "
+                              "it with `sdd-task.py red <feature> <task> --test \"<cmd>\"`." % ", ".join(started))
+    if impl[0]["git"].get("on_main"):
+        return decide("ask", "implementing on branch '%s'. SDD never commits feature work to a main branch "
+                             "without explicit consent (disciplines/workspace-isolation.md)."
+                      % impl[0]["git"]["branch"])
+    return False
+
+
+def rm_targets_safe(segment):
+    try:
+        toks = shlex.split(segment)
+    except ValueError:
+        return False
+    args = [t for t in toks[1:] if not t.startswith("-")]
+    return bool(args) and all(t.startswith(SAFE_RM_PREFIXES) for t in args)
+
+
+def guard_bash(repo, cmd):
+    if PROTECTED_CMD.search(cmd) and WRITE_CMD.search(cmd):
+        return decide("deny", "SDD evidence files (.sdd/approvals.jsonl, red.*, evidence.json, tests.log) are "
+                              "written only by the SDD scripts and hooks.")
+    if TASKS_BOX_CMD.search(cmd) and re.search(r"[xX-]\\?\]", cmd):
+        return decide("deny", "task boxes change only through `sdd-task.py done` or `descope`; edit other "
+                              "parts of tasks.md with the Edit tool.")
+    for pattern, what in ASK_CMD:
+        if re.search(pattern, cmd, re.I):
+            return decide("ask", "%s is an SDD stop condition: it needs the user's explicit OK." % what)
+    for seg in re.split(r"&&|\|\||[;|\n]", cmd):
+        if re.match(r"\s*(sudo\s+)?rm\s+(-\S*\s+)*-\S*[rR]", seg) and not rm_targets_safe(seg.strip()):
+            return decide("ask", "recursive delete is an SDD stop condition: it needs the user's explicit OK.")
+    return False
+
+
+def on_pretool(repo, data):
+    repo.ensure_approval_log()
+    tool, inp = data.get("tool_name") or "", data.get("tool_input") or {}
+    if tool == "Bash":
+        return guard_bash(repo, inp.get("command") or "")
+    if tool not in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        return False
+    rel = repo.rel(inp.get("file_path") or inp.get("notebook_path"))
+    if rel is None:
+        return False
+    if rel.startswith(".sdd/") and Path(rel).name in EVIDENCE_NAMES:
+        return decide("deny", "%s is evidence written only by the SDD scripts and hooks." % rel)
+    ff = repo.feature_file(rel)
+    if ff:
+        feature, name = ff
+        if name == "tasks.md":
+            return guard_tasks(repo, rel, tool, inp)
+        if name == "spec.md":
+            return guard_spec(repo, feature)
+        return False
+    root = repo.root.as_posix().rstrip("/") + "/"
+    if rel.startswith((root, ".sdd/")):
+        return False
+    return guard_code(repo, rel)
+
+
+# ---------------------------------------------------------------- Stop
+ARTIFACTS = ("spec.md", "tasks.md", "audit.md", "progress.md", "validation.md")
+
+
+def on_stop(repo, data):
+    if data.get("stop_hook_active"):
+        return
+    stale = []
+    for s in repo.active():
+        d = repo.root / s["feature"]
+        times = [(d / n).stat().st_mtime for n in ARTIFACTS if (d / n).exists()]
+        if not times:
+            continue
+        h = d / "handoff.md"
+        if not h.exists() or max(times) > h.stat().st_mtime + 1:
+            stale.append(s["feature"])
+    if stale:
+        print(json.dumps({"decision": "block", "reason":
+              "SDD: artifacts of %s changed after handoff.md was written. If SDD work happened this turn, update "
+              "handoff.md (protocols/handoff.md), re-run assess-sdd-state.py, and commit the artifacts, even "
+              "when stopping at a gate. If no SDD work happened, say so and stop." % ", ".join(stale)}))
+
+
+# ---------------------------------------------------------------- SessionStart
+def on_session(repo, data):
+    repo.ensure_approval_log()
+    active = repo.active()
+    if not active:
+        return
+    print("SDD state of this repository, re-read after %s. This is context only: don't start or continue the "
+          "/sdd workflow unless the user asks.\n" % (data.get("source") or "a restart"))
+    print("\n\n".join(A.render_text(s) for s in active[:3]))
+
+
+EVENTS = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop, "session": on_session}
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] not in EVENTS:
+        print("usage: sdd-hook.py %s  (hook JSON on stdin)" % "|".join(EVENTS), file=sys.stderr)
+        return 2
+    event = argv[0]
+    try:
+        data = json.loads(sys.stdin.read() or "{}")
+        if os.environ.get("SDD_GUARD", "").lower() == "off" and event in ("pretool", "stop"):
+            return 0
+        repo = Repo(data)
+        if repo.enabled():
+            EVENTS[event](repo, data)
+    except Exception as e:  # fail open: a broken guard must not block all work
+        print("sdd-hook %s: internal error, allowing: %s: %s" % (event, type(e).__name__, e), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
