@@ -15,7 +15,8 @@ Python 3.8+ stdlib only. Wired up by hooks/hooks.json at the plugin root:
   sdd-hook.py session   SessionStart      After resume or compaction, re-inject the assess summary as context.
 
 The hooks do nothing unless the repository has an SDD root (docs/sdd, or SDD_ROOT) holding a
-feature that is not done. SDD_GUARD=off turns off pretool and stop; approvals are still logged.
+feature that is not done, or the user invoked /sdd in this session (.sdd/run.json; saying "leave
+sdd" clears it): then code edits wait for an approved plan. SDD_GUARD=off turns off pretool and stop; approvals are still logged.
 An internal error fails open (the tool call is allowed) and is reported on stderr.
 
 These rules raise the cost of skipping a step; they are not a sandbox. A determined agent can
@@ -35,6 +36,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 APPROVALS = Path(".sdd") / "approvals.jsonl"
+RUN = Path(".sdd") / "run.json"          # this session invoked /sdd (written by the prompt hook)
+RUN_MAX_AGE = 12 * 3600                   # when the agent sends no session id
 
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
             ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".scala", ".ex", ".exs", ".dart",
@@ -48,9 +51,23 @@ APPROVE_WORDS = r"(approved?|lgtm|looks good|go ahead|ship it|sounds good)"
 APPROVE = re.compile(r"\b%s\b" % APPROVE_WORDS, re.I)
 NEGATED = re.compile(r"(\b(not|never|no)\b|n't)[\w\s,]{0,20}?\b%s\b" % APPROVE_WORDS, re.I)
 
-PROTECTED_CMD = re.compile(r"approvals\.jsonl|red\.(json|log)|evidence\.json|tests\.log")
-WRITE_CMD = re.compile(r"(?<![0-9&])>|\btee\b|\bmv\b|\bcp\b|\brm\b|\b(sed|perl)\b[^|;&]*\s-i|\bpython|\bnode\b|"
-                       r"\btruncate\b|\bln\b|\bdd\b")
+INVOKE = re.compile(r"^\s*/(?:[\w-]+:)?sdd\b|\brun sdd\b", re.I)
+LEAVE = re.compile(r"\b(leave|exit|quit|stop|drop|skip|without|no)\s+(the\s+)?/?sdd\b", re.I)
+
+PROTECTED = r"\S*(?:approvals\.jsonl|red\.(?:json|log)|evidence\.json|tests\.log)"
+PROTECTED_CMD = re.compile(PROTECTED)
+# Per command segment: does it write a protected file (not merely read one)?
+WRITES_PROTECTED = [
+    re.compile(r"(?<![0-9&])>>?\|?\s*['\"]?" + PROTECTED),                      # > file, >> file
+    re.compile(r"\btee\b(\s+-\S+)*\s+['\"]?" + PROTECTED),                     # tee [-a] file
+    re.compile(r"\b(sed|perl)\b.*\s-i\b.*" + PROTECTED),                        # in-place edit
+    re.compile(r"^\s*(sudo\s+)?(rm|mv|truncate|ln|unlink|chmod)\b.*" + PROTECTED),  # any operand
+    re.compile(r"^\s*(sudo\s+)?(cp|install|rsync)\b.*\s['\"]?" + PROTECTED + r"['\"]?\s*$"),  # destination
+    re.compile(r"\bdd\b.*\bof=" + PROTECTED),
+    re.compile(r"\b(python[\d.]*|node|ruby|perl)\b.*" + PROTECTED + r".*(['\"][wa]\+?['\"]|write|dump|unlink|"
+               r"remove|rename|replace)"),
+]
+SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
 TASKS_BOX_CMD = re.compile(r"((?<![0-9&])>>?\s*\S*tasks\.md|\btee\b[^|;&]*tasks\.md|"
                            r"\b(sed|perl)\b[^|;&]*\s-i[^|;&]*tasks\.md)")
 ASK_CMD = [
@@ -88,7 +105,7 @@ class Repo:
         self._states = {}
 
     def enabled(self):
-        return self.root.is_dir()
+        return self.root.is_dir() or RUN.exists()
 
     def state(self, feature):
         if feature not in self._states:
@@ -97,6 +114,8 @@ class Repo:
 
     def active(self):
         """States of the features that are not done, most recent first."""
+        if not self.root.is_dir():
+            return []
         return [s for s in (self.state(f) for f in A.features(self.root)) if s["stage"] != "done"]
 
     def rel(self, path):
@@ -117,6 +136,17 @@ class Repo:
         if len(parts) == len(root) + 2 and parts[:len(root)] == root:
             return parts[-2], parts[-1]
         return None
+
+    def sdd_run(self, data):
+        """True when this session's user invoked /sdd (and has not said to leave it)."""
+        try:
+            run = json.loads(RUN.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        sid = data.get("session_id")
+        if sid and run.get("session"):
+            return sid == run["session"]
+        return dt.datetime.now().timestamp() - RUN.stat().st_mtime < RUN_MAX_AGE
 
     def ensure_approval_log(self):
         """Create the approval log so assess enforces it from the first message on. Approvals stamped
@@ -139,7 +169,22 @@ class Repo:
 
 
 # ---------------------------------------------------------------- UserPromptSubmit
+def track_run(data):
+    """Remember that the user invoked /sdd in this session, or forget it when they say to leave it."""
+    prompt = data.get("prompt") or ""
+    if INVOKE.search(prompt):
+        RUN.parent.mkdir(parents=True, exist_ok=True)
+        RUN.write_text(json.dumps({"session": data.get("session_id"), "prompt": prompt[:200],
+                                   "time": dt.datetime.now().isoformat(timespec="seconds")}) + "\n",
+                       encoding="utf-8")
+    elif LEAVE.search(prompt) and RUN.exists():
+        RUN.unlink()
+
+
 def on_prompt(repo, data):
+    track_run(data)
+    if not repo.root.is_dir():
+        return
     repo.ensure_approval_log()
     prompt = data.get("prompt") or ""
     if not APPROVE.search(prompt) or NEGATED.search(prompt):
@@ -225,11 +270,16 @@ def task_needs_no_red(repo, feature, task):
     return False
 
 
-def guard_code(repo, rel):
+def guard_code(repo, rel, data):
     if Path(rel).suffix.lower() not in CODE_EXT:
         return False
     active = repo.active()
     if not active:
+        if repo.sdd_run(data):
+            return decide("deny", "this session is an /sdd run and no feature has an approved plan yet. Write a "
+                                  "short spec under %s/<feature>/ with stated defaults and ask the user for a "
+                                  "one-word approval. Only the user can leave the workflow (by saying so)."
+                          % repo.root.as_posix())
         return False
     impl = [s for s in active if s["stage"] == "implement"]
     if not impl:
@@ -269,7 +319,7 @@ def rm_targets_safe(segment):
 
 
 def guard_bash(repo, cmd):
-    if PROTECTED_CMD.search(cmd) and WRITE_CMD.search(cmd):
+    if PROTECTED_CMD.search(cmd) and any(w.search(seg) for seg in SEGMENTS.split(cmd) for w in WRITES_PROTECTED):
         return decide("deny", "SDD evidence files (.sdd/approvals.jsonl, red.*, evidence.json, tests.log) are "
                               "written only by the SDD scripts and hooks.")
     if TASKS_BOX_CMD.search(cmd) and re.search(r"[xX-]\\?\]", cmd):
@@ -278,7 +328,7 @@ def guard_bash(repo, cmd):
     for pattern, what in ASK_CMD:
         if re.search(pattern, cmd, re.I):
             return decide("ask", "%s is an SDD stop condition: it needs the user's explicit OK." % what)
-    for seg in re.split(r"&&|\|\||[;|\n]", cmd):
+    for seg in SEGMENTS.split(cmd):
         if re.match(r"\s*(sudo\s+)?rm\s+(-\S*\s+)*-\S*[rR]", seg) and not rm_targets_safe(seg.strip()):
             return decide("ask", "recursive delete is an SDD stop condition: it needs the user's explicit OK.")
     return False
@@ -307,7 +357,7 @@ def on_pretool(repo, data):
     root = repo.root.as_posix().rstrip("/") + "/"
     if rel.startswith((root, ".sdd/")):
         return False
-    return guard_code(repo, rel)
+    return guard_code(repo, rel, data)
 
 
 # ---------------------------------------------------------------- Stop
@@ -330,7 +380,9 @@ def on_stop(repo, data):
         print(json.dumps({"decision": "block", "reason":
               "SDD: artifacts of %s changed after handoff.md was written. If SDD work happened this turn, update "
               "handoff.md (protocols/handoff.md), re-run assess-sdd-state.py, and commit the artifacts, even "
-              "when stopping at a gate. If no SDD work happened, say so and stop." % ", ".join(stale)}))
+              "when stopping at a gate. Then end by repeating, in full, any question or approval request you "
+              "had for the user: your last message is the one they act on. If no SDD work happened, say so and "
+              "stop." % ", ".join(stale)}))
 
 
 # ---------------------------------------------------------------- SessionStart
@@ -359,6 +411,8 @@ def main(argv):
         repo = Repo(data)
         if repo.enabled():
             EVENTS[event](repo, data)
+        elif event == "prompt":
+            track_run(data)
     except Exception as e:  # fail open: a broken guard must not block all work
         print("sdd-hook %s: internal error, allowing: %s: %s" % (event, type(e).__name__, e), file=sys.stderr)
     return 0

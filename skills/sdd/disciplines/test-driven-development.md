@@ -70,6 +70,7 @@ the letter of this rule breaks its spirit too.
 | "Tests after reach the same goal" | They pass by construction, so they prove nothing. |
 | "I already tested it manually" | Manual testing isn't repeatable and isn't in CI. |
 | "Deleting hours of work is wasteful" | Sunk cost. Unverified code is the expensive part. |
+| "The code already exists, so I'll recommend a waiver" | A waiver is for a task with nothing to test, not for code written before its test. Set the code aside with `git stash push -u -- <files>` (recoverable, so nothing is destroyed), write the test, record it with `sdd-task.py red`, then implement to green. `red` refuses a test that passes, so it cannot run while the old code is in the tree. |
 | "It's about the spirit, not the ritual" | The ritual *is* how the spirit gets enforced. |
 | "Just this once" | That's how every skipped test began. |
 

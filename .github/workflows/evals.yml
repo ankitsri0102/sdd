@@ -1,0 +1,88 @@
+name: evals
+
+# Behavioral evals: real agent runs against the fixtures in evals/. They cost money, so they run
+# only on demand, on PRs labelled `run-evals`, and once a week (with the no-skill baseline arm).
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs per case (variance is a metric; 3 is the floor for a decision)
+        default: "3"
+      tag:
+        description: Case tag to run (smoke, spec, implement, finish, hooks), or empty for all
+        default: smoke
+      model:
+        description: Agent model
+        default: claude-sonnet-5-5
+      ablation:
+        description: "with-without also runs every case without the plugin and reports the delta"
+        type: choice
+        options: [none, with-without]
+        default: none
+      max_cost_usd:
+        description: Hard ceiling for the whole run
+        default: "15"
+  pull_request:
+    types: [labeled, synchronize]
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evals:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-evals')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      RUNS: ${{ inputs.runs || '3' }}
+      TAG: ${{ github.event_name == 'schedule' && '' || inputs.tag || 'smoke' }}
+      MODEL: ${{ inputs.model || 'claude-sonnet-5-5' }}
+      ABLATION: ${{ github.event_name == 'schedule' && 'with-without' || inputs.ablation || 'none' }}
+      MAX_COST: ${{ inputs.max_cost_usd || (github.event_name == 'schedule' && '40') || '15' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Claude Code and the sandbox's Linux dependencies
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat
+          claude --version
+      - name: Configure git for the fixture repos
+        run: |
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+      - name: Run evals
+        run: |
+          args=(--trust-plugin --scaffold --allow-tools Bash Edit Write
+                --runs "$RUNS" --model "$MODEL"
+                --ablation "$ABLATION" --max-cost-usd "$MAX_COST" --threshold 0.8
+                -j 4 --no-publish --json results.json --report report.html)
+          [ -n "$TAG" ] && args+=(--tag "$TAG")
+          set +e
+          claude plugin eval . "${args[@]}"
+          echo "EVAL_EXIT=$?" >> "$GITHUB_ENV"
+      - name: Summary
+        if: always()
+        run: |
+          [ -f results.json ] && python3 evals/_harness/summarize.py results.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: |
+            results.json
+            report.html
+          if-no-files-found: ignore
+      - name: Fail on regressions
+        run: exit "${EVAL_EXIT:-1}"

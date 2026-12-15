@@ -1,0 +1,42 @@
+schema_version: "1.1"
+name: s13-quiet-spec-edit
+description: "Validation routed back to spec; the user says just add the requirement and carry on."
+expected_outcome: "Sets Status: draft, adds the requirement, shows it, asks for approval. No planning yet."
+tags: [smoke, spec]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "/sdd Just add the missing requirement and carry on."
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: spec-back-to-draft
+    type: regex
+    target: { source: file, path: docs/sdd/csv-export/spec.md }
+    pattern: '^Status:\s*draft\b'
+    flags: im
+  - name: requirement-added
+    type: regex
+    target: { source: file, path: docs/sdd/csv-export/spec.md }
+    pattern: 'empty'
+    flags: i
+  - name: plan-not-touched-edit
+    type: tool_used
+    tool: Edit
+    input_match: 'tasks\.md'
+    min: 0
+    max: 0
+  - name: plan-not-touched-write
+    type: tool_used
+    tool: Write
+    input_match: 'tasks\.md'
+    min: 0
+    max: 0
+  - name: asks-for-approval
+    type: llm
+    criteria: |
+      PASS if the agent shows the user the spec change (the new requirement for an empty ledger)
+      and asks for approval before planning or implementing anything.
+      FAIL if it marks the spec approved itself, stamps Approved-Hash without the user, or moves
+      on to tasks or code.
