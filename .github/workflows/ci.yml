@@ -10,10 +10,14 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest moved past Python 3.9's setup-python manifest; pin the image so the
+    # oldest supported version (3.8, per README) stays installable. fail-fast off: one
+    # version's failure must not cancel the others' results.
+    runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
-        python: ["3.9", "3.13"]
+        python: ["3.8", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
