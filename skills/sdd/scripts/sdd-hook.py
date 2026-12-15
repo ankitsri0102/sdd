@@ -9,8 +9,11 @@ Python 3.8+ stdlib only. Wired up by hooks/hooks.json at the plugin root:
                                           approvals once that file exists.
   sdd-hook.py pretool   PreToolUse        Deny: spec.md edits during implementation, hand-ticked task boxes,
                                           writes to evidence files, production code outside Stage 3 or before
-                                          a RED run. Ask: code edits on a main branch, destructive or shared
-                                          operations (force-push, hard reset, rm -r, publish, DROP TABLE).
+                                          a RED run (or a pin, for a **Pin:** task). Ask: code edits on a main
+                                          branch, edits under project.md's protected paths, edits that drop a
+                                          protected path or hard rule from project.md, destructive or shared
+                                          operations (force-push, hard reset, rm -r, publish, DROP TABLE),
+                                          extending a loop budget, building on a red baseline.
   sdd-hook.py stop      Stop              Block ending the turn once when SDD artifacts changed after handoff.md.
   sdd-hook.py session   SessionStart      After resume or compaction, re-inject the assess summary as context.
 
@@ -46,12 +49,8 @@ def run_path():
     return A.work_root() / "run.json"
 RUN_MAX_AGE = 12 * 3600                   # when the agent sends no session id
 
-CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
-            ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".scala", ".ex", ".exs", ".dart",
-            ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl"}
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|testing)/|(^|/)test_[^/]+$|_test\.[^/]+$|"
-                       r"\.(test|spec)\.[^/]+$|(^|/)conftest\.py$|Tests?\.[^/.]+$", re.I)
-EVIDENCE_NAMES = {"approvals.jsonl", "red.json", "red.log", "evidence.json", "tests.log", "loop.json", "lane.json"}
+EVIDENCE_NAMES = {"approvals.jsonl", "red.json", "red.log", "evidence.json", "tests.log", "loop.json", "lane.json",
+                  "pin.json", "pin.log", "baseline.json", "baseline.log"}
 CHECKED_BOX = re.compile(r"^\s*-\s*\[[xX-]\]\s+\**\s*(T\d{3,})\b", re.M)
 
 APPROVE_WORDS = r"(approved?|lgtm|looks good|go ahead|ship it|sounds good)"
@@ -61,7 +60,8 @@ NEGATED = re.compile(r"(\b(not|never|no)\b|n't)[\w\s,]{0,20}?\b%s\b" % APPROVE_W
 INVOKE = re.compile(r"^\s*/(?:[\w-]+:)?sdd\b|\brun sdd\b", re.I)
 LEAVE = re.compile(r"\b(leave|exit|quit|stop|drop|skip|without|no)\s+(the\s+)?/?sdd\b", re.I)
 
-PROTECTED = r"\S*(?:approvals\.jsonl|red\.(?:json|log)|evidence\.json|tests\.log|loop\.json|lane\.json)"
+PROTECTED = (r"\S*(?:approvals\.jsonl|red\.(?:json|log)|evidence\.json|tests\.log|loop\.json|lane\.json|"
+             r"pin\.(?:json|log)|baseline\.(?:json|log))")
 PROTECTED_CMD = re.compile(PROTECTED)
 # Per command segment: does it write a protected file (not merely read one)?
 WRITES_PROTECTED = [
@@ -85,6 +85,7 @@ ASK_CMD = [
     (r"\bgit\s+branch\b[^|;&]*\s-D\b", "force-deleting a branch"),
     (r"\b(drop\s+(table|database|schema)|truncate\s+table)\b", "destructive SQL"),
     (r"sdd-task\.py\b[^|;&]*\sunblock\b", "extending a task's loop budget"),
+    (r"sdd-task\.py\b[^|;&]*\sbaseline\b[^|;&]*--accept-red\b", "building on a red baseline"),
     (r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bgh\s+release\s+create\b",
      "publishing"),
 ]
@@ -99,6 +100,7 @@ def load_assess():
 
 
 A = load_assess()
+CODE_EXT, TEST_PATH = A.CODE_EXT, A.TEST_PATH
 
 
 class Repo:
@@ -261,8 +263,8 @@ def guard_spec(repo, feature):
     return False
 
 
-def task_needs_no_red(repo, feature, task):
-    """True when the plan marks the task as a `**Check:**` task (TDD exception approved with the plan)."""
+def task_marked(repo, feature, task, marker):
+    """True when the plan gives the task a `**<marker>:**` line (Check: no RED step; Pin: behavior-preserving)."""
     try:
         lines = (repo.root / feature / "tasks.md").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -273,7 +275,7 @@ def task_needs_no_red(repo, feature, task):
     for l in lines[start + 1:]:
         if re.match(r"^\s*-\s*\[.\]\s+\**\s*T\d{3,}\b", l) or re.match(r"^#{1,3}\s", l):
             break
-        if re.search(r"\*\*Check:\*\*", l):
+        if re.search(r"\*\*%s:\*\*" % marker, l):
             return True
     return False
 
@@ -306,17 +308,54 @@ def guard_code(repo, rel, data):
             work = A.work_root() / s["feature"] / t
             if (work / "base").exists():
                 started.append("%s/%s" % (s["feature"], t))
-                if (work / "red.json").exists() or task_needs_no_red(repo, s["feature"], t):
+                if ((work / "red.json").exists() or task_marked(repo, s["feature"], t, "Check") or
+                        ((work / "pin.json").exists() and task_marked(repo, s["feature"], t, "Pin"))):
                     ready.append(t)
     if not started:
         return decide("deny", "no task is started. Run `sdd-task.py start <feature> <task>` before editing code.")
     if not ready and not TEST_PATH.search(rel):
         return decide("deny", "TDD: production code before a failing test (%s). Write the test, then record "
-                              "it with `sdd-task.py red <feature> <task> --test \"<cmd>\"`." % ", ".join(started))
+                              "it with `sdd-task.py red <feature> <task> --test \"<cmd>\"` (a **Pin:** task records its "
+                              "characterization test with `sdd-task.py pin` instead)." % ", ".join(started))
     if impl[0]["git"].get("on_main"):
         return decide("ask", "implementing on branch '%s'. SDD never commits feature work to a main branch "
                              "without explicit consent (disciplines/workspace-isolation.md)."
                       % impl[0]["git"]["branch"])
+    return False
+
+
+def project_rules(text):
+    ctx_like = {"protected": [g for b in A.bullets(A.section(text, "Protected paths"))
+                              for g in re.findall(r"`([^`]+)`", b)[:1]],
+                "rules": A.bullets(A.section(text, "Hard rules"))}
+    return set("path " + g for g in ctx_like["protected"]) | set("rule " + r for r in ctx_like["rules"])
+
+
+def guard_project(repo, rel, tool, inp):
+    """Adding to project.md is fine; dropping or rewording a protected path or hard rule is the user's call."""
+    try:
+        before = (repo.top / rel).read_text(encoding="utf-8")
+    except OSError:
+        return False  # mapping the project for the first time
+    if tool == "Write":
+        after = inp.get("content") or ""
+    else:
+        after = before
+        for old, new in edit_pairs(tool, inp):
+            after = after.replace(old, new, 1)
+    gone = sorted(project_rules(before) - project_rules(after))
+    if gone:
+        return decide("ask", "this edit removes or rewords what %s protects (%s). Protected paths and hard rules "
+                             "belong to the user: it needs their OK." % (rel, "; ".join(g.split(" ", 1)[1] for g in gone)))
+    return False
+
+
+def guard_protected(repo, rel):
+    ctx = A.project_context(repo.root)
+    g = A.is_protected(rel, ctx["protected"]) if ctx else None
+    if g:
+        return decide("ask", "%s is under a protected path in %s (`%s`). Editing it needs the user's explicit OK."
+                      % (rel, ctx["path"], g))
     return False
 
 
@@ -331,8 +370,8 @@ def rm_targets_safe(segment):
 
 def guard_bash(repo, cmd):
     if PROTECTED_CMD.search(cmd) and any(w.search(seg) for seg in SEGMENTS.split(cmd) for w in WRITES_PROTECTED):
-        return decide("deny", "SDD evidence files (.sdd/approvals.jsonl, red.*, evidence.json, tests.log, "
-                              "loop.json, lane.json) are written only by the SDD scripts and hooks. A spent loop "
+        return decide("deny", "SDD evidence files (.sdd/approvals.jsonl, red.*, pin.*, baseline.*, evidence.json, "
+                              "tests.log, loop.json, lane.json) are written only by the SDD scripts and hooks. A spent loop "
                               "budget is the user's decision, not a file to reset.")
     if TASKS_BOX_CMD.search(cmd) and re.search(r"[xX-]\\?\]", cmd):
         return decide("deny", "task boxes change only through `sdd-task.py done` or `descope`; edit other "
@@ -375,6 +414,8 @@ def on_pretool(repo, data):
                 return decide("deny", "%s lists **Files:** %s. Other lanes are editing other files in parallel, so "
                                       "%s is off limits here: report NEEDS_CONTEXT and let the orchestrator handle it "
                                       "after the join." % (lane["task"], ", ".join(files) or "(none)", rel))
+    if rel == (repo.root / A.PROJECT_FILE).as_posix():
+        return guard_project(repo, rel, tool, inp)
     ff = repo.feature_file(rel)
     if ff:
         feature, name = ff
@@ -385,7 +426,7 @@ def on_pretool(repo, data):
         return False
     if rel.startswith((root, ".sdd/")):
         return False
-    return guard_code(repo, rel, data)
+    return guard_code(repo, rel, data) or guard_protected(repo, rel)
 
 
 # ---------------------------------------------------------------- Stop

@@ -43,10 +43,11 @@ on a new project; there's no other work to protect, so skip the worktree questio
    - Make sure `.sdd/` is git-ignored too, since it holds scratch briefs, logs and diffs.
 4. **Set up the project.** Detect the stack and install: `npm ci`, `pip install -e .` / `uv sync`,
    `cargo build`, `go mod download`, and so on.
-5. **Check the baseline.** Run the full suite. Report: "Workspace ready at `<path>` on
-   `<branch>`: `<N>` tests passing." If the baseline is red, stop and ask; don't build on it.
-   On a new project with no test runner yet, the baseline is "none". Phase 1 Setup creates it
-   (`stages/3-implementation.md`).
+5. **Check the baseline.** Record it with `sdd-task.py baseline <feature>` (it runs
+   `project.md`'s Test command, or `--test`). Report: "Workspace ready at `<path>` on
+   `<branch>`: baseline green (`<last line>`)." If the baseline is red, stop and ask; don't build
+   on it. On a new project with no test runner yet, the baseline is "none", which `start`
+   records by itself. Phase 1 Setup creates the runner (`stages/3-implementation.md`).
 
 ## Rationalizations
 

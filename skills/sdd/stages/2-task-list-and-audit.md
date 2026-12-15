@@ -80,7 +80,21 @@ How to write each part:
   the plan to about 12 tasks (`profiles/prototype.md`).
 - **Done when** is a command that exits 0, or an observable result. `sdd-task.py done` runs it.
 - **Global Constraints** (in the header) copy the spec's project-wide values verbatim: limits,
-  formats, versions. Every task brief includes them.
+  formats, versions. Every task brief includes them, plus the Hard rules and Protected paths
+  from `project.md`.
+- **Existing code: pin before you change.** Every AC-R criterion gets a task, ordered *before*
+  the tasks that modify that code, that writes a characterization test of today's behavior and
+  records it with `sdd-task.py pin`. A pin must pass on the untouched code, and `done` re-runs
+  it, so the behavior is held through every later change in that task.
+  - A **behavior-preserving** change (a refactor, a move, a dependency swap) has no failing test
+    to write. Mark that task `**Pin:** <behavior held>` instead of a RED step. Its pin then
+    unlocks production edits, the way RED does for other tasks. Approving the plan is the
+    user's say-so, as with `**Check:**`.
+  - A task that *changes* behavior still needs RED. A pin there is extra protection, not a
+    replacement.
+- **Protected paths:** a task that must edit one says so in its **Files:** line
+  (for example, Modify `vendor/x.py` (protected: <why>)), so the user sees it at plan approval. The hook
+  still asks at edit time.
 - **Review Focus** (in the header) lists 3–5 failure modes the spec implies but no single task
   tests: concurrency, partial failure, large input, unicode. Give each one a test in its owning task.
 
@@ -94,7 +108,8 @@ Copy `Spec-Hash` into the header of `tasks.md`. Leave `Mode:` as a placeholder u
 
 ## 6. Self-review (fix inline)
 
-- [ ] **Coverage**: every FR and acceptance criterion appears in some task's `Covers:` line.
+- [ ] **Coverage**: every FR and acceptance criterion (AC-R included) appears in some task's
+  `Covers:` line. Each AC-R is pinned before the first task that changes that code.
 - [ ] **Placeholder scan**: no "TBD", "add appropriate error handling", "similar to T003", or
   "write tests for the above".
 - [ ] **Name and type consistency** across tasks and the Interfaces blocks.

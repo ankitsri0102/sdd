@@ -38,6 +38,15 @@ Test command: <full suite, e.g. pytest -q>
 ## Phase 2: Foundations
 - [ ] **T002: <name>**
   - ...
+- [ ] **T00N: Pin <existing behavior> before changing it**  <existing code: AC-R criteria, refactors>
+  - **Covers:** AC-R1
+  - **Files:** Test `<test path>` (· Modify `<src path>` for a behavior-preserving refactor)
+  - **Pin:** <the current behavior the characterization test asserts, e.g. "list output format">
+  - **Steps:**
+    1. Write characterization test `<test_name>` asserting what the code does today.
+    2. Run `sdd-task.py pin <feature> T00N --test "<test cmd>"`. Expected: PINNED (it passes on today's code).
+    3. <the refactor, if any>. Run `<test cmd>`. Expected: PASS
+  - **Done when:** `<test cmd>` exits 0 (and `done` re-runs the pin)
 
 ## Phase 3: US1: <title> (MVP)
 - [ ] **T003: <name>**

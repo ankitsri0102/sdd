@@ -29,6 +29,11 @@ Each task's fix loops are counted in .sdd/<feature>/<task>/loop.json: 3 failed r
 rounds per tier, one model escalation; after that the stage is `implement / stuck` until the
 user decides. In a lane worktree, .sdd/ means the orchestrator checkout's .sdd/.
 
+Existing code: <root>/project.md is the project context every stage reads (architecture,
+conventions, commands, protected paths, hard rules); a repository that has code but no project.md
+is mapped first. Before a feature's first task, `sdd-task.py baseline` records the test suite's
+result on the untouched code (.sdd/<feature>/baseline.json); a red baseline is a gate.
+
 Approval log: when .sdd/approvals.jsonl exists (the SDD hooks create it and append an entry each
 time the user's own chat message approves), an Approved-Hash or a chosen Mode only counts if the
 log holds a user approval of exactly that Spec-Hash or Tasks-Hash. Without the file (no hooks),
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import hashlib
 import os
 import json
@@ -54,6 +60,12 @@ MAIN_BRANCHES = {"main", "master", "trunk", "develop"}
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 LOOP_CAP = 3  # failed `done` runs, or review fix rounds, per tier (stages/3-implementation.md)
 LANE_MARKER = "sdd-lane.json"  # in a lane worktree's private git dir (written by `sdd-task.py fork`)
+PROJECT_FILE = "project.md"  # <root>/project.md: the project context (templates/project.md)
+CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts", ".rb",
+            ".cs", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".php", ".scala", ".ex", ".exs", ".dart",
+            ".vue", ".svelte", ".sql", ".sh", ".lua", ".m", ".clj", ".erl", ".hs", ".ml", ".fs", ".r", ".jl"}
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|testing)/|(^|/)test_[^/]+$|_test\.[^/]+$|"
+                       r"\.(test|spec)\.[^/]+$|(^|/)conftest\.py$|Tests?\.[^/.]+$", re.I)
 # Cumulative share of a prototype time box by the END of each stage (see profiles/prototype.md).
 TIMEBOX_SHARE = {"spec": 0.15, "tasks": 0.25, "implement": 0.85, "validate": 1.0, "done": 1.0}
 
@@ -173,6 +185,56 @@ def parse_tasks(text):
         "current_phase": {"name": current["name"], "open_tasks": current["open"]} if current else None,
         "duplicates": sorted({t for t in all_ids if all_ids.count(t) > 1}),
     }
+
+
+# ---------------------------------------------------------------- existing code
+def existing_code(root):
+    """Source files (tracked or untracked, not ignored) outside the SDD root; None without git."""
+    out = git("ls-files", "--cached", "--others", "--exclude-standard")
+    if out is None:
+        return None
+    pre = Path(root).as_posix().rstrip("/") + "/"
+    return [f for f in out.splitlines() if Path(f).suffix.lower() in CODE_EXT and not f.startswith(pre)]
+
+
+def section(text, title):
+    """Body of the `## <title>` section (up to the next ## heading), or None."""
+    m = re.search(r"^##\s*%s\b[^\n]*$(.*?)(?=^##\s|\Z)" % re.escape(title), text or "", re.I | re.M | re.S)
+    return m.group(1) if m else None
+
+
+def bullets(body):
+    """Filled-in bullet items of a section: no template placeholders, no 'none'."""
+    items = []
+    for l in (body or "").splitlines():
+        m = re.match(r"^\s*[-*]\s+(.+?)\s*$", l)
+        if m and not PLACEHOLDER_RE.search(m.group(1)) and not re.match(r"^(none|n/a)\b", m.group(1), re.I):
+            items.append(m.group(1))
+    return items
+
+
+def project_context(root):
+    """Parsed <root>/project.md, or None. Keys: path, commands, protected (globs), rules."""
+    path = Path(root) / PROJECT_FILE
+    text = read(path)
+    if text is None:
+        return None
+    cmds = {}
+    for k in ("Test", "Lint", "Types", "Build"):
+        m = re.search(r"^\s*[-*]?\s*\**%s\**\s*:\s*`([^`]+)`" % k, text, re.I | re.M)
+        if m and "<" not in m.group(1):
+            cmds[k.lower()] = m.group(1).strip()
+    protected = [g for b in bullets(section(text, "Protected paths")) for g in re.findall(r"`([^`]+)`", b)[:1]]
+    return {"path": path.as_posix(), "commands": cmds, "protected": protected,
+            "rules": bullets(section(text, "Hard rules")), "text": text}
+
+
+def is_protected(rel, globs):
+    """The glob of `globs` that covers repo-relative path rel, or None. `dir/` covers the whole folder."""
+    for g in globs:
+        if fnmatch.fnmatch(rel, g) or (g.endswith("/") and rel.startswith(g)) or rel.startswith(g.rstrip("/*") + "/"):
+            return g
+    return None
 
 
 # ---------------------------------------------------------------- parallel lanes
@@ -401,14 +463,28 @@ def assess(root: Path, feature):
            "stage": None, "status": None, "gate": None, "next_action": None,
            "read": [], "warnings": [], "task_progress": None, "ledger": None,
            "handoff": None, "hashes": {}, "git": g, "artifacts": {}, "profile": None, "timebox": None,
-           "approvals": {"enforced": False}}
+           "approvals": {"enforced": False}, "project": None, "baseline": None}
     spec = None
+    ctx = project_context(root)
+    code = existing_code(root) if g.get("repo") else None
+    impact = [False]  # set once spec.md is read; reported while the spec is still being written
+    out["project"] = {"context": ctx["path"] if ctx else None, "existing_code": bool(code),
+                      "protected": ctx["protected"] if ctx else [], "commands": ctx["commands"] if ctx else {}}
 
     def finish(stage, status, action, read=(), gate=None):
         out.update(stage=stage, status=status, next_action=action, gate=gate,
                    read=["stages/%s" % {"spec": "1-spec-generation.md", "tasks": "2-task-list-and-audit.md",
                                        "implement": "3-implementation.md", "validate": "4-validation.md",
                                        "done": "4-validation.md"}[stage]] + list(read))
+        if impact[0] and stage == "spec":
+            out["warnings"].append("spec.md has no filled-in '## Impact' section, but this change lands in existing "
+                                   "code: say what it touches, what depends on it, and what must not break (AC-R "
+                                   "criteria).")
+        if ctx:
+            out["read"].append(ctx["path"])
+        elif code and stage in ("spec", "tasks"):
+            out["warnings"].append("This repository has code but no %s/%s: map the project first "
+                                   "(stages/1-spec-generation.md, 'Map the project')." % (root.as_posix(), PROJECT_FILE))
         h = out["handoff"]
         if h:
             if h["to"] and h["to"] != stage and not (stage == "done" and h["to"] in ("done", "finish")):
@@ -444,9 +520,11 @@ def assess(root: Path, feature):
                                                                                  tb["elapsed_min"]))
         return out
 
+    unmapped = bool(code) and not ctx
     if not name:
         return finish("spec", "no_feature", "Ask the user what to build and pick a short kebab-case feature "
-                      "name, then run Stage 1.")
+                      "name, then run Stage 1.%s" % (" Map the existing code into %s/%s first."
+                                                     % (root.as_posix(), PROJECT_FILE) if unmapped else ""))
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name):
         out["warnings"].append("Feature name should be kebab-case ([a-z0-9-]).")
 
@@ -466,7 +544,9 @@ def assess(root: Path, feature):
 
     # ---- Stage 1: spec
     if spec is None:
-        return finish("spec", "missing", "Run Stage 1: brainstorm with the user, then write %s/spec.md." % d)
+        return finish("spec", "missing", "Run Stage 1: %sbrainstorm with the user, then write %s/spec.md."
+                      % ("map the existing code into %s/%s (templates/project.md), then " % (root.as_posix(), PROJECT_FILE)
+                         if unmapped else "", d))
     sh = spec_hash(spec)
     out["hashes"]["spec"] = sh
     out["profile"] = field(spec, "Profile") or "standard"
@@ -480,6 +560,7 @@ def assess(root: Path, feature):
                       "Validation found requirement gaps. Revise spec.md per validation.md and get re-approval.",
                       read=["validation.md"], gate="user must re-approve spec")
 
+    impact[0] = bool(code) and not bullets(section(spec, "Impact")) and out["profile"] == "standard"
     clar = len(re.findall(r"\[NEEDS CLARIFICATION", spec, re.I))
     if clar:
         out["warnings"].append("%d unresolved [NEEDS CLARIFICATION] marker(s) in spec.md." % clar)
@@ -556,6 +637,14 @@ def assess(root: Path, feature):
         out["warnings"].append("Descoped outside a '(stretch)' phase: %s. Must-have scope needs the user's OK."
                                % ", ".join(prog["descoped_outside_stretch"]))
     wr = work_root() / name
+    bl = out["baseline"] = read_json(wr / "baseline.json")
+    begun = any((wr / t / "base").exists() for t in prog["open_ids"] + prog["done_ids"]) or bool(led["completed"])
+    if bl and bl.get("status") == "red" and prog["remaining"]:
+        return finish("implement", "baseline_red",
+                      "The test suite fails before any change (`%s` → exit %s — %s). Stop and show the user. Build "
+                      "on it only if they agree: `sdd-task.py baseline %s --accept-red --reason \"<their words>\"`. "
+                      "Otherwise they fix the code base first." % (bl.get("test"), bl.get("exit"), bl.get("last"), name),
+                      gate="user decides whether to build on a red baseline")
     lanes = {}
     for t in prog["open_ids"] + prog["done_ids"]:
         lane = read_json(wr / t / "lane.json")
@@ -585,6 +674,9 @@ def assess(root: Path, feature):
         prompts = ["prompts/implementer.md", "prompts/task-reviewer.md"] if mode == "subagent" else []
         scope = ("Run every remaining phase in this invocation (prototype profile)."
                  if out["profile"] == "prototype" else "Finish this phase, then hand off.")
+        if not bl and not begun and code:
+            scope = ("First record the baseline on the untouched code: `sdd-task.py baseline %s` (runs project.md's "
+                     "Test command, or pass --test). " % name) + scope
         return finish("implement", "in_progress",
                       "Mode %s. Implement %s: open tasks %s. %s"
                       % (mode, cp["name"], ", ".join(cp["open_tasks"]), scope),
@@ -641,6 +733,14 @@ def render_text(r):
         L.append("git     : %s @ %s%s%s" % (g["branch"], g["head"][:7] if g["head"] else "(no commits)",
                                             " (dirty)" if g["dirty"] else "",
                                             " (worktree)" if g["in_worktree"] else ""))
+    p = r.get("project") or {}
+    if p.get("context") or p.get("existing_code"):
+        L.append("project : %s%s" % (p.get("context") or "(no project.md)",
+                                     "; protected: %s" % ", ".join(p["protected"]) if p.get("protected") else ""))
+    bl = r.get("baseline")
+    if bl:
+        L.append("baseline: %s%s" % (bl.get("status"), " at %s (`%s` → exit %s)" % (str(bl.get("head"))[:7], bl.get("test"),
+                                                                              bl.get("exit")) if bl.get("test") else ""))
     if r.get("lanes"):
         L.append("lanes   : %s" % ", ".join("%s → %s" % (t, l.get("path")) for t, l in r["lanes"].items()))
     L += ["warning : %s" % w for w in r["warnings"]]

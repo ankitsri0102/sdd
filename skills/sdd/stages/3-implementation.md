@@ -14,7 +14,7 @@ NO TASK IS [x] WITHOUT A PASSING `sdd-task.py done` RUN.
 
 1. Read the handoff, the spec, the header of `tasks.md`, and the current phase (`assess` names it)
 2. Workspace isolation (`disciplines/workspace-isolation.md`)
-3. Baseline: run the full test suite and record the result ("none" on a new project)
+3. Baseline: `sdd-task.py baseline` before the first task (a new project records "none" by itself)
 4. Resume check: the ledger and `git log` beat memory
 5. Pre-flight: check interfaces across this phase's tasks
 6. Execute each task of the phase (loop below)
@@ -29,12 +29,22 @@ Load `disciplines/test-driven-development.md` and
 - **Branch first.** If you are on main or master, create a feature branch or worktree before
   the first edit. "Implement it" and "go ahead" are requests to do the work; they are not
   consent to commit to main.
-- **Baseline.** Run the full suite. If it fails before you have changed anything, stop and
-  report it. Never build on a red baseline without the user's consent.
-  - **New project:** if there is no test runner yet (no project files, or the runner reports
-    "no tests collected"), the baseline is **none**. That is not a red baseline. Record
-    `Baseline: none (new project)` in the handoff and start Phase 1 Setup, which creates the
-    runner and a passing smoke test. From the Phase 1 checkpoint on, the normal rule applies.
+- **Baseline.** Before the feature's first task, record how the suite behaves on the untouched,
+  committed code:
+  ```
+  python3 $S/sdd-task.py baseline <feature>            # runs project.md's Test command
+  python3 $S/sdd-task.py baseline <feature> --test "<full suite>"
+  ```
+  In a repository with code, `start` and `fork` refuse until a baseline exists. The baseline
+  is recorded once, before the first task; it can't be re-taken later on changed code.
+  - **Green:** logged in the ledger. Every failure from here on is yours.
+  - **Red:** assess reports `implement / baseline_red`, a gate. Stop and show the user the
+    failing output. Never build on a red baseline without their consent. If they agree, record
+    it with `baseline <feature> --accept-red --reason "<their words>"` (the hook asks them
+    first). The ledger gets a ruling, and Stage 4 compares every failure with the baseline log.
+  - **New project:** with no code yet, `start` records the baseline as **none** by itself.
+    That is not a red baseline. Phase 1 Setup creates the runner and a passing smoke test; from
+    the Phase 1 checkpoint on, the normal rule applies.
 - **Resume.** If `progress.md` exists, the first unchecked task with no `Task T###: complete`
   line is where you start. Trust the ledger and `git log` over your recollection.
 - **Pre-flight.** Read the Interfaces blocks of the phase's tasks. If two tasks disagree on a
@@ -55,6 +65,14 @@ All commands run from the repository root, with `S=<skill-dir>/scripts`.
    command that passes. `**Check:**` tasks skip it; any other exception the user agreed to is
    recorded with `--waive "<reason>"`. With the SDD hooks installed, production code edits are
    blocked until this RED record exists.
+   - **Pinning behavior (existing code).** A task that pins an AC-R criterion, or a `**Pin:**`
+     task, first writes a characterization test of what the code does *today* and records it:
+     `python3 $S/sdd-task.py pin <feature> T00N --test "<cmd>"`. The pin must **pass** on the
+     untouched code; the script refuses it if production code already changed since BASE.
+     Assert what the code does, even when it looks wrong; a wrong-looking behavior is a
+     question for the spec, not something to fix quietly. `done` re-runs every pin and fails if
+     the behavior moved. For a `**Pin:**` task the pin replaces RED; for any other task RED is
+     still required.
    - **subagent**: dispatch a **fresh** implementer with `prompts/implementer.md`. Pass:
      - the brief path;
      - interfaces produced by earlier tasks;
@@ -137,6 +155,8 @@ checkpoint, and descope stretch tasks with `sdd-task.py descope` when behind
 | Your code is wrong | `disciplines/systematic-debugging.md`. Fix the root cause, not the symptom. |
 | The plan is slightly wrong (a typo, a wrong path, a missing import) | Make the smallest change that works, record a ruling, and continue. |
 | The plan is fundamentally wrong (every path is a guess) | Stop. Record it in the handoff and route to `tasks`. |
+| You need to edit a Protected path from `project.md` that the plan didn't list | The hook asks the user. Say why in one line; if they refuse, record it in the handoff and route to `tasks`. |
+| A pin fails after your change, and the old behavior looks like a bug | The behavior changes only if the spec says so. Open question in the handoff, route to `spec`. Don't edit the pin. |
 | The spec is wrong or silent on something that matters | Stop. Add an **open question** to the handoff and route to `spec`. **Never edit `spec.md` here.** |
 
 ## Phase checkpoint

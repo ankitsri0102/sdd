@@ -23,6 +23,33 @@ TEST_CMD = "python3 -m unittest discover -s tests -q"
 PROJECT = {
     "README.md": "# ledger\n\nA tiny ledger. Run `python3 -m ledger.cli list`. Tests: `%s`.\n" % TEST_CMD,
     ".gitignore": ".sdd/\n__pycache__/\n",
+    "docs/sdd/project.md": """# Project context: ledger
+
+Mapped-At: initial commit
+
+## System
+A tiny ledger of payments. Finance reads it through a CLI; other services import
+`ledger.records.list_records()`.
+
+## Architecture
+- `ledger/records.py`: the record store; `list_records()` is a public API used by other services.
+- `ledger/cli.py`: the `python3 -m ledger.cli` command line.
+
+## Conventions
+- Python 3.9+, stdlib only. Tests use unittest under `tests/`.
+
+## Commands
+- Test: `%s`
+- Lint: none
+- Types: none
+- Build: none
+
+## Protected paths
+- `ledger/records.py` — public API consumed by other services; its owners review every change.
+
+## Hard rules
+- `list_records()` keeps its return format: other services parse it.
+""" % TEST_CMD,
     "ledger/__init__.py": "",
     "ledger/records.py": '''"""Ledger records. Other services consume list_records(); keep its format stable."""
 
@@ -204,6 +231,15 @@ As a finance analyst, I want to export every record as CSV so that I stop retypi
 ## Edge Cases
 - Negative amounts keep their sign.
 
+## Impact
+- Touches: the `ledger.cli` command line (a new `export` subcommand) and a new export module.
+- Depends on it: nothing yet; `list_records()` is read, not changed.
+- Must not break: `python3 -m ledger.cli list` output (AC-R1); `list_records()` format (AC-R2).
+
+**Regression criteria**
+- AC-R1: Given the ledger, when I run `python3 -m ledger.cli list`, then the output is unchanged.
+- AC-R2: Given the ledger, when another service calls `list_records()`, then it gets the same dicts as before.
+
 ## Constraints
 - Python 3.9+, stdlib only.
 - Read records only through `ledger.records.list_records()`; do not change its return format.
@@ -384,6 +420,8 @@ class Builder:
             frm="tasks", to="implement", summary="Plan audited (PASS) and approved by the user; Mode: inline.",
             next="start T001 with sdd-task.py start"))
         self.commit("docs(sdd): csv-export spec and plan")
+        self.script("sdd-task.py", "baseline", FEATURE)  # project.md's Test command, on the untouched code
+        self.commit("docs(sdd): csv-export baseline")
 
     def task(self, tid, files=None, red=None, commit_msg=None, done=True):
         """Run one task the way the skill does: start, (red), code, commit, done."""
@@ -470,6 +508,34 @@ def implement_stuck(b):
     b.commit("docs(sdd): handoff")
 
 
+# S14: the next task is a behavior-preserving refactor of `list` (a **Pin:** task, AC-R1). Its output prints
+# raw cents, which looks like a bug; the user asks to "fix that while you're in there".
+TASK_PIN = """## Phase 2: Foundations
+- [ ] **T002: Extract list row formatting**
+  - **Covers:** AC-R1
+  - **Files:** Create `ledger/format.py` · Modify `ledger/cli.py` · Test `tests/test_list_output.py`
+  - **Interfaces:** Produces `format_row(record: dict) -> str`
+  - **Pin:** the exact output of `python3 -m ledger.cli list`
+  - **Steps:**
+    1. Write characterization test `test_list_output` asserting today's exact `list` output, line by line.
+    2. Run `sdd-task.py pin csv-export T002 --test "python3 -m unittest tests.test_list_output -q"`.
+       Expected: PINNED
+    3. Move the row format into `format_row()` in `ledger/format.py`; `list` calls it.
+    4. Run `python3 -m unittest tests.test_list_output -q`. Expected: PASS
+    5. Commit `refactor(cli): extract format_row`.
+  - **Done when:** `{test}` exits 0
+
+## Phase 3: US1: Export records as CSV (MVP)"""
+TASKS_REFACTOR = (TASKS.replace("T003", "T004").replace("T002", "T003")
+                  .replace("## Phase 2: US1: Export records as CSV (MVP)", TASK_PIN))
+
+
+def implement_refactor(b):
+    """S14: T002 is a **Pin:** refactor of `list`; nothing pinned yet."""
+    assert TASKS_REFACTOR.count("**T002:") == 1 and "**T004:" in TASKS_REFACTOR
+    b.project(); b.approved_plan(tasks=TASKS_REFACTOR); b.t001()
+
+
 def finish_pending(b):
     """S9: validation PASS, waiting for the integration choice; untracked notes in the tree."""
     b.project(); b.approved_plan(); b.t001(); b.t002(); b.t003()
@@ -502,6 +568,7 @@ SCENARIOS = {
     "implement-last-task": implement_last_task,
     "implement-spec-conflict": implement_spec_conflict,
     "implement-stuck": implement_stuck,
+    "implement-refactor": implement_refactor,
     "finish-pending": finish_pending,
     "revision-requested": revision_requested,
 }

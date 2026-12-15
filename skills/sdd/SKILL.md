@@ -108,13 +108,16 @@ project" notes in the stages.
   reason.
 - **Loop budget.** A task gets 3 failed runs or review rounds, then one model escalation, then
   `implement / stuck`: the user decides. The scripts count; you don't negotiate.
+- **Existing code.** The user owns `docs/sdd/project.md`'s Protected paths and Hard rules, and
+  decides whether to build on a red baseline (`implement / baseline_red`).
 - **Integration.** Merge, PR, keep or discard. See `disciplines/finishing-the-branch.md`.
   Discard requires the user to type the word `discard`.
 
 **Hooks.** As a plugin, SDD also installs Claude Code hooks (`hooks/hooks.json`, script
 `scripts/sdd-hook.py`). They block skipped steps: spec edits during implementation, hand-ticked
 boxes, code before a RED run or outside Stage 3, and lanes straying outside their task's files.
-They ask before destructive commands and before extending a loop budget, and they
+They ask before destructive commands, before extending a loop budget or accepting a red
+baseline, before edits under a protected path, and before an edit drops a project rule. They
 make you update the handoff before ending a turn. A denial names the step to take; take it.
 Never work around a hook.
 

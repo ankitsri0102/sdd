@@ -29,6 +29,10 @@ Also check for:
 4. **Contradictions** between sections.
 5. **Hidden scope**: things that are implied but neither listed as goals nor excluded as non-goals.
 6. **Implementation leakage**: a "how" that should be a "what", unless it's marked as a constraint.
+7. **Impact (existing code).** Read `docs/sdd/project.md` if it exists. Search the code for the
+   callers and consumers of what the spec changes. Anything that depends on it but is missing
+   from `## Impact`, and any "must not break" item without an AC-R criterion, is **Blocking**.
+   So is a requirement that breaks one of `project.md`'s Hard rules.
 
 Rules:
 
