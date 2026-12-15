@@ -74,11 +74,11 @@ docs/sdd/<feature>/            committed: the durable record
 Push this repo to GitHub, then in any Claude Code session:
 
 ```
-/plugin marketplace add YOUR-GITHUB-USER/sdd
+/plugin marketplace add ankitsri0102/sdd
 /plugin install sdd@sdd-marketplace
 ```
 
-Or from a shell: `claude plugin marketplace add YOUR-GITHUB-USER/sdd` then
+Or from a shell: `claude plugin marketplace add ankitsri0102/sdd` then
 `claude plugin install sdd@sdd-marketplace`. To try it before pushing, point the marketplace at
 your local clone: `/plugin marketplace add /path/to/sdd`.
 
@@ -92,7 +92,7 @@ To make it available to a whole team, add it to the repo's `.claude/settings.jso
 ```json
 {
   "extraKnownMarketplaces": {
-    "sdd-marketplace": { "source": { "source": "github", "repo": "YOUR-GITHUB-USER/sdd" } }
+    "sdd-marketplace": { "source": { "source": "github", "repo": "ankitsri0102/sdd" } }
   },
   "enabledPlugins": { "sdd@sdd-marketplace": true }
 }
