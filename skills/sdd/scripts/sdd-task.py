@@ -168,8 +168,7 @@ def require_baseline(root, feature):
         die("this repository already has code (%d source files), so record how its tests behave before you change "
             "anything: `sdd-task.py baseline %s` (runs project.md's Test command) or `--test \"<full suite>\"`."
             % (len(code), feature))
-    write_json(p, {"status": "none", "time": now_iso(), "head": current_base(),
-                   "why": "no code yet" if code is not None else "not a git repository: not checked"})
+    write_json(p, {"status": "none", "time": now_iso(), "head": current_base(), "why": "no code yet"})
 
 
 def task_block(lines, task):
@@ -498,7 +497,7 @@ def cmd_baseline(a):
         die("no --test given and %s/%s has no `Test:` command." % (root.as_posix(), A.PROJECT_FILE))
     if " ".join(cmd.split()) in TRIVIAL_PASS:
         die("`%s` passes without running anything. Run the project's full test suite." % cmd)
-    changed = A.code_changed_since("HEAD", [root.as_posix().rstrip("/") + "/", ".sdd/"]) if code is not None else None
+    changed = A.code_changed_since("HEAD", [root.as_posix().rstrip("/") + "/", ".sdd/"])
     if changed:
         die("the working tree has uncommitted changes outside %s: the baseline is the committed code. Commit or "
             "stash them first." % root.as_posix())

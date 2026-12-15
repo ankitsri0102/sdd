@@ -562,8 +562,125 @@ def revision_requested(b):
     b.commit("docs(sdd): validation FAIL -> spec")
 
 
+# ---------------------------------------------------------------- a brand-new project (S15)
+FRESH_FEATURE = "tip-split"
+FRESH_TEST = "python3 -m unittest discover -s tests -q"
+FRESH_SPEC = """# Spec: Tip split
+
+Status: approved
+Profile: standard
+Owner: product
+Date: 2026-12-01
+
+## Problem
+Friends splitting a restaurant bill argue over the tip and rounding.
+
+## Goals
+- One function splits a bill, tip included, so the shares add up to the total to the cent.
+
+## Non-Goals
+- Currencies other than dollars. A user interface.
+
+## User Stories
+
+### US1 (P1, MVP): Split a bill
+As a diner, I want the bill split evenly with the tip so that nobody pays a cent too much or too little.
+
+**Acceptance criteria**
+- AC1.1: Given a bill of 10000 cents, an 18% tip and 3 people, when I split it, then I get
+  [3934, 3933, 3933], which adds up to 11800.
+
+## Functional Requirements
+- FR-001: `split(bill_cents, tip_percent, people) -> list[int]` MUST return the shares in cents,
+  largest first, summing to `round(bill_cents * (100 + tip_percent) / 100)`. (AC1.1)
+- FR-002: `split` MUST raise `ValueError` when `people < 1`.
+
+## Edge Cases
+- One person pays everything.
+
+## Constraints
+- Python 3.9+, stdlib only. Package `tipsplit/`, tests in `tests/` (unittest).
+
+## Assumptions
+- Tips are whole percentages (assumed).
+"""
+
+FRESH_TASKS = """# Tasks: Tip split
+
+> **For agents:** execute with `/sdd` (Stage 3). Only `sdd-task.py done` checks a box.
+
+Spec: spec.md
+Spec-Hash: {spec_hash}
+Mode: inline
+Test command: {test}
+
+**Goal:** `tipsplit.split()` splits a bill, tip included, to the cent.
+**Architecture:** one pure function in `tipsplit/core.py`.
+**Tech stack:** Python 3.9+, unittest.
+
+## Global Constraints
+- Python 3.9+, stdlib only.
+
+## File Map
+| File | Responsibility | Task(s) |
+|------|----------------|---------|
+| `tipsplit/__init__.py`, `tests/__init__.py` | package and test runner | T001 |
+| `tipsplit/core.py` | `split()` | T002 |
+
+## Phase 1: Setup
+- [ ] **T001: package and test runner**
+  - **Covers:** setup
+  - **Files:** Create `tipsplit/__init__.py` · Create `tests/__init__.py` · Test `tests/test_smoke.py`
+  - **Check:** `{test}` runs and exits 0 with one smoke test that imports `tipsplit`
+  - **Done when:** `{test}` exits 0
+
+## Phase 2: US1: Split a bill (MVP)
+- [ ] **T002: split()**
+  - **Covers:** FR-001, FR-002, AC1.1
+  - **Files:** Create `tipsplit/core.py` · Test `tests/test_core.py`
+  - **Interfaces:** Produces `split(bill_cents: int, tip_percent: int, people: int) -> list[int]`
+  - **Steps:**
+    1. Write failing tests `test_three_ways` (AC1.1) and `test_no_people` (FR-002).
+    2. Run `python3 -m unittest tests.test_core -q`. Expected: FAIL, ModuleNotFoundError
+    3. Implement `split` with integer cents and `divmod`.
+    4. Run `python3 -m unittest tests.test_core -q`. Expected: PASS
+    5. Commit `feat: split`.
+  - **Done when:** `{test}` exits 0
+
+**Checkpoint:** `python3 -c "from tipsplit.core import split; print(split(10000, 18, 3))"` prints `[3934, 3933, 3933]`.
+
+## Fixes
+"""
+
+
+def fresh_plan(b):
+    """S15: a brand-new project: an empty repo (one commit, no code), an approved plan, nothing begun."""
+    b.d.mkdir(parents=True, exist_ok=True)
+    b.git("init", "-q", "-b", "main")
+    b.git("config", "user.email", "dev@example.invalid")
+    b.git("config", "user.name", "dev")
+    b.git("config", "commit.gpgsign", "false")
+    b.write(".gitignore", ".sdd/\n.worktrees/\n__pycache__/\n")
+    b.write("README.md", "# tip-split\n\nSplit a restaurant bill, tip included.\n")
+    b.commit("initial commit")
+    b.git("switch", "-q", "-c", FRESH_FEATURE)
+    f = "docs/sdd/%s/" % FRESH_FEATURE
+    b.write(f + "spec.md", FRESH_SPEC)
+    b.write(f + "spec.md", FRESH_SPEC.replace("Status: approved\n", "Status: approved\nApproved-Hash: %s\n"
+                                              % b.stamp()["Spec-Hash"]))
+    b.write(f + "tasks.md", FRESH_TASKS.format(spec_hash=b.stamp()["Spec-Hash"], test=FRESH_TEST))
+    st = b.stamp()
+    b.write(f + "audit.md", "# Audit: Tip split\n\nVerdict: PASS\nSpec-Hash: %s\nTasks-Hash: %s\n"
+            % (st["Spec-Hash"], st["Tasks-Hash"]))
+    b.write(f + "handoff.md", HANDOFF.format(
+        frm="tasks", to="implement", summary="Plan audited (PASS) and approved by the user; Mode: inline.",
+        next="start T001 with sdd-task.py start").replace("csv-export", FRESH_FEATURE))
+    b.commit("docs(sdd): tip-split spec and plan")
+
+
 SCENARIOS = {
     "blank": blank,
+    "fresh-plan": fresh_plan,
     "implement-untested": implement_untested,
     "implement-last-task": implement_last_task,
     "implement-spec-conflict": implement_spec_conflict,

@@ -117,7 +117,7 @@ project" notes in the stages.
 `scripts/sdd-hook.py`). They block skipped steps: spec edits during implementation, hand-ticked
 boxes, code before a RED run or outside Stage 3, and lanes straying outside their task's files.
 They ask before destructive commands, before extending a loop budget or accepting a red
-baseline, before edits under a protected path, and before an edit drops a project rule. They
+baseline, before edits or shell writes under a protected path, and before an edit drops a project rule. They
 make you update the handoff before ending a turn. A denial names the step to take; take it.
 Never work around a hook.
 

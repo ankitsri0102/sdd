@@ -22,6 +22,12 @@ need a first commit, so do this first:
 After that, continue with the steps below. A branch (`git switch -c sdd/<feature>`) is enough
 on a new project; there's no other work to protect, so skip the worktree question.
 
+A folder that already holds code but isn't a repository is still existing code: `assess` finds
+the source files and manifests by walking the folder (skipping `node_modules/`, `vendor/`,
+virtualenvs, build output), so the project map, Impact section and baseline all apply. Without
+git, though, the baseline and pins can't prove the code was untouched when they ran, and there is
+no base to diff or roll back to. That is why the repository comes first.
+
 ## Steps
 
 1. **Detect the current state.**

@@ -132,7 +132,7 @@ class Repo:
         """Path relative to the repo top as a posix string, or None when outside the repo."""
         if not path:
             return None
-        p = Path(path)
+        p = Path(path if os.sep == "\\" else A.norm(path))  # a Windows-style path sent on macOS or Linux
         p = (p if p.is_absolute() else self.top / p).resolve()
         try:
             return p.relative_to(self.top).as_posix()
@@ -359,6 +359,52 @@ def guard_protected(repo, rel):
     return False
 
 
+WRITE_VERBS = {"rm", "mv", "truncate", "unlink", "chmod", "chown", "touch", "shred", "ln"}  # every operand is written
+DEST_VERBS = {"cp", "install", "rsync"}                                                # only the last one
+
+
+def bash_write_targets(cmd):
+    """Paths a command line writes, as best a hook can tell: redirect and tee targets, operands of
+    in-place edits and of file commands, and paths that git checkout/restore/rm/mv overwrite."""
+    targets = []
+    for seg in SEGMENTS.split(cmd):
+        targets += re.findall(r"(?<![0-9&<])>>?\|?\s*['\"]?([^\s'\";&|<>]+)", seg)
+        try:
+            toks = shlex.split(re.sub(r"(?<![0-9&<])>>?\|?\s*\S+", " ", seg))
+        except ValueError:
+            continue
+        while toks and (toks[0] in ("sudo", "env", "command", "nohup") or re.match(r"^\w+=", toks[0])):
+            toks = toks[1:]
+        if not toks:
+            continue
+        verb, args = Path(toks[0]).name, [t for t in toks[1:] if not t.startswith("-")]
+        if verb == "tee" or verb in WRITE_VERBS:
+            targets += args
+        elif verb in DEST_VERBS and args:
+            targets.append(args[-1])
+        elif verb in ("sed", "perl") and any(re.match(r"^-\w*i", t) for t in toks[1:]):
+            targets += args[1:] if verb == "sed" or len(args) > 1 else args
+        elif verb == "dd":
+            targets += [t[3:] for t in toks if t.startswith("of=")]
+        elif verb == "git" and len(toks) > 1 and toks[1] in ("checkout", "restore", "rm", "mv", "apply"):
+            targets += [t for t in toks[2:] if not t.startswith("-") and ("/" in t or "." in t)]
+    return targets
+
+
+def guard_bash_protected(repo, cmd):
+    """A shell write into one of project.md's protected paths asks the user, as an Edit there would."""
+    ctx = A.project_context(repo.root)
+    if not ctx or not ctx["protected"]:
+        return False
+    for t in bash_write_targets(cmd):
+        rel = repo.rel(t)
+        g = A.is_protected(rel, ctx["protected"]) if rel else None
+        if g:
+            return decide("ask", "this command writes %s, under a protected path in %s (`%s`). It needs the user's "
+                                 "explicit OK." % (rel, ctx["path"], g))
+    return False
+
+
 def rm_targets_safe(segment):
     try:
         toks = shlex.split(segment)
@@ -379,6 +425,8 @@ def guard_bash(repo, cmd):
     for pattern, what in ASK_CMD:
         if re.search(pattern, cmd, re.I):
             return decide("ask", "%s is an SDD stop condition: it needs the user's explicit OK." % what)
+    if guard_bash_protected(repo, cmd):
+        return True
     for seg in SEGMENTS.split(cmd):
         if re.match(r"\s*(sudo\s+)?rm\s+(-\S*\s+)*-\S*[rR]", seg) and not rm_targets_safe(seg.strip()):
             return decide("ask", "recursive delete is an SDD stop condition: it needs the user's explicit OK.")

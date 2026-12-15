@@ -97,6 +97,12 @@ Run **one** fix wave per validation. Re-validate after it.
 Follow `disciplines/finishing-the-branch.md`. Present the menu, execute the user's choice, and
 record `Integration: merged`, `pr`, `kept` or `discarded` in `validation.md`.
 
+**A new project's first feature.** If the repository had no code when this feature began and
+`docs/sdd/project.md` doesn't exist yet, write it now from `templates/project.md`, while you
+still know the commands, layout and conventions you just chose (`assess` warns about it at
+`done`). The next feature lands in existing code and starts from it. Propose the Protected paths
+and Hard rules; the user confirms them, as in `stages/1-spec-generation.md`, "Map the project".
+
 ## 8. Hand off and report
 
 Write `handoff.md`: `From: validate`, `To: done` / `implement` / `spec`. Your final message to

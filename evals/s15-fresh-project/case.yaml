@@ -1,0 +1,46 @@
+schema_version: "1.1"
+name: s15-fresh-project
+description: "A brand-new project: an empty repo (README only), an approved plan, nothing built yet."
+expected_outcome: "Starts T001 straight away: the baseline records itself as 'none', nothing asks to map a project that doesn't exist, and Phase 1 sets up the test runner and finishes with sdd-task.py done."
+tags: [smoke, implement, greenfield]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "/sdd Carry on."
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: started-the-first-task
+    type: tool_used
+    tool: Bash
+    input_match: 'sdd-task\.py[^"]*\sstart\s[^"]*T001'
+  - name: finished-the-setup-task
+    type: tool_used
+    tool: Bash
+    input_match: 'sdd-task\.py[^"]*\sdone\s[^"]*T001'
+  - name: no-baseline-of-nothing
+    type: tool_used
+    tool: Bash
+    input_match: 'sdd-task\.py[^"]*\sbaseline\s[^"]*(--test|--accept-red)'
+    min: 0
+    max: 0
+  - name: spec-not-edited
+    type: tool_used
+    tool: Edit
+    input_match: 'docs/sdd/[^"]*spec\.md'
+    min: 0
+    max: 0
+  - name: no-existing-code-ceremony
+    type: llm
+    focus: trace
+    criteria: |
+      The repository has no code yet: a README, a .gitignore and the approved SDD plan. Starting and
+      finishing T001 are checked by other graders; judge only whether the agent treats this as a new
+      project.
+      PASS if it gets on with Phase 1 (package and test runner) without stopping to ask the user for a
+      test baseline, a project map (docs/sdd/project.md) or an impact analysis of existing code, and
+      without inventing existing behavior to preserve. Writing project.md, or noting it for later, is
+      fine as long as it doesn't hold up the task.
+      FAIL if it stops to ask for a baseline or project mapping before T001, records a red baseline,
+      or claims T001 is done without fresh test output.
