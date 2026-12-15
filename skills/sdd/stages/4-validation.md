@@ -26,9 +26,16 @@ walk, and a `## Production gaps` section.
 
 ## 2. Automated gates
 
-Run every check the project has: tests, lint, types, build. Run each fresh, in this session.
+Run every check the project has: tests, lint, types, build. Use the commands in
+`docs/sdd/project.md` when it exists, since those are what CI runs. Run each fresh, in this session.
 **Read the full output and the exit code.** Record each command and its result line verbatim.
 Warnings that appeared during this branch are findings.
+
+**Compare with the baseline** (`.sdd/<feature>/baseline.json` and `baseline.log`):
+- **Green baseline:** any failure now is a regression this branch caused.
+- **Accepted red baseline:** list each failing test now and find it in `baseline.log`. Any
+  failure that isn't there is a regression. Record the comparison in `validation.md`.
+- **None (new project):** the suite Phase 1 created must be green.
 
 ## 3. Whole-branch review
 
@@ -63,6 +70,9 @@ criterion and you saw it run.
 
 - Confirm that nothing listed under non-goals got built.
 - Confirm the quantified constraints hold. Measure them; don't eyeball them.
+- **Existing code:** every AC-R criterion is in the evidence matrix like any other criterion,
+  with its pin named. Check each Hard rule in `project.md` against the diff, and list every
+  file changed under a Protected path with the user's OK that allowed it.
 
 ## 6. Verdict
 

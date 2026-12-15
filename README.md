@@ -35,6 +35,7 @@ techniques into one orchestrated, four-stage, resumable cycle:
 | Stalls ("should I continue?") or overreaches | Rulings for small calls, an explicit list of stop conditions, three human gates |
 | Symptom-patching bugs | Systematic debugging: root cause first, and a 3-fix limit leads to an architecture discussion |
 | Agentic loops that never end | An enforced loop budget per task: 3 failed runs or review rounds, one model escalation, then `implement / stuck` until the user decides |
+| Changing code it doesn't understand | `docs/sdd/project.md` maps the codebase once for every feature; the spec's Impact section names callers and what must not break; a test baseline is recorded before the first change; characterization tests (`pin`) hold today's behavior through refactors; protected paths and hard rules need the user's OK |
 | Parallel agents trampling each other | `[P]` tasks are checked for shared files and dependencies; safe batches run in separate git worktrees, merge back one at a time, and are tested after the merge |
 | Sycophantic review handling | Verify-then-respond protocol, severity triage, and forbidden phrases |
 
@@ -54,11 +55,12 @@ skills/sdd/
 ├── protocols/                   handoff · ledger-and-rulings (incl. stop conditions)
 ├── profiles/                    prototype (time-boxed, greenfield: idea → working prototype)
 ├── prompts/                     spec-reviewer · plan-auditor · implementer · task-reviewer · final-reviewer
-├── templates/                   spec · tasks · audit · validation · handoff
+├── templates/                   project · spec · tasks · audit · validation · handoff
 └── scripts/
     ├── assess-sdd-state.py      read-only state machine (the source of truth)
     ├── sdd-task.py              start / red / done / review / ruling / defer / descope,
-    │                            fix / escalate / unblock (loop budget), lanes / fork / join (parallel)
+    │                            fix / escalate / unblock (loop budget), lanes / fork / join (parallel),
+    │                            baseline / pin (existing code)
     └── sdd-hook.py              Claude Code hooks: approvals, guards, handoff check, state restore
 tests/test_scripts.py            end-to-end state-machine tests (temporary git repos)
 evals/s*/                        behavioral eval cases (claude plugin eval)
@@ -71,9 +73,10 @@ AGENTS.md                        how non-Claude agents run the same workflow
 ## Artifacts in a target project
 
 ```
+docs/sdd/project.md            committed: project context (existing code), shared by every feature
 docs/sdd/<feature>/            committed: the durable record
   spec.md  tasks.md  audit.md  progress.md  validation.md  handoff.md
-.sdd/<feature>/                git-ignored scratch: briefs, reports, test logs, review diffs
+.sdd/<feature>/                git-ignored scratch: baseline, briefs, reports, test logs, review diffs
 ```
 
 ## Install
@@ -126,7 +129,7 @@ edits wait for an approved plan even before the first spec exists. Say "leave sd
 | Hook | What it does |
 |------|--------------|
 | `UserPromptSubmit` | When *your* message approves ("approved", "lgtm", "looks good"; not "not approved"), it logs the current Spec-Hash or Tasks-Hash to `.sdd/approvals.jsonl`. From then on `assess` rejects any `Approved-Hash` or `Mode` with no matching entry, so the agent can't approve on your behalf. Approvals stamped before the hooks were installed are kept as `baseline` entries. |
-| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate, or during an `/sdd` run with no feature yet; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt); in a parallel lane, edits outside the task's **Files:** or to `docs/sdd/`. **Asks:** extending a loop budget (`sdd-task.py unblock`); code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
+| `PreToolUse` | **Denies:** editing `spec.md` during implementation (unless the handoff routes `To: spec`); ticking or descoping a task box by hand; writing evidence files; code while a feature is in spec, tasks or validate, or during an `/sdd` run with no feature yet; production code before `sdd-task.py start` and `red` (test files and `**Check:**` tasks are exempt; a `**Pin:**` task needs its `pin`); in a parallel lane, edits outside the task's **Files:** or to `docs/sdd/`. **Asks:** extending a loop budget (`sdd-task.py unblock`); building on a red baseline (`baseline --accept-red`); edits under `project.md`'s Protected paths; an edit that removes or rewords a protected path or Hard rule; code edits on a main branch; force-push, a push to main, `reset --hard`, `git clean -f`, `branch -D`, `rm -r` outside `.sdd/`, publishing, destructive SQL. |
 | `Stop` | Blocks ending the turn once if spec, tasks, audit, progress or validation changed after `handoff.md`. |
 | `SessionStart` (resume, compact) | Re-adds the `assess` summary as context, marked as context only. |
 
@@ -137,6 +140,28 @@ package therefore includes the RED run, so a reviewer can spot a faked one.
 
 Plain-skill installs can wire the same hooks in `.claude/settings.json`: copy `hooks/hooks.json`
 and replace `${CLAUDE_PLUGIN_ROOT}/skills/sdd` with the skill's path.
+
+## Working in an existing codebase
+
+Most changes land in code that already exists, and that has its own users, callers and history.
+SDD treats that as a first-class case:
+
+- **Project context.** The first `/sdd` run in a repository with code maps it into
+  `docs/sdd/project.md` (`templates/project.md`): architecture, conventions, the exact commands
+  CI runs, **Protected paths** and **Hard rules**. Every stage of every feature reads it, and
+  every task brief carries its rules. The hook asks you before an edit under a protected path, and
+  before an edit removes or rewords a protected path or rule.
+- **Impact.** The spec gets an `## Impact` section: what the change touches, who depends on it,
+  and what must not break, each as a regression criterion (`AC-R1`). `assess` warns while it's
+  missing; the spec reviewer searches for callers the spec missed.
+- **Baseline.** Before the first task, `sdd-task.py baseline <feature>` runs the suite on the
+  untouched, committed code. `start` refuses until it exists. A red baseline is a gate
+  (`implement / baseline_red`): you decide whether to build on it (`--accept-red`), and Stage 4
+  checks every failure against the baseline log.
+- **Pinning behavior.** `sdd-task.py pin <feature> T00N --test "<cmd>"` records a
+  characterization test that must *pass* on today's code. It refuses if production code has already
+  changed. `done` re-runs it, so the behavior holds through the change. A `**Pin:**` task
+  (a refactor, marked in the plan you approve) may change production code on a pin instead of a RED.
 
 ## Multi-agent runs and loop budgets
 
@@ -210,6 +235,7 @@ claude plugin validate .                 # manifest and marketplace check
 | tasks / awaiting_approval | Audited | **User approves and picks a mode** |
 | tasks / plan_approval_unlogged | Mode set, but no logged approval of this plan (hooks only) | **User approves in chat** |
 | implement / in_progress | Open tasks (one phase per run; all phases in prototype) | TDD loop via `sdd-task.py` |
+| implement / baseline_red | The suite fails on the untouched code, before any task | **User decides**: fix it first, or build on it with `baseline --accept-red` |
 | implement / stuck | A task spent its loop budget, even after one model escalation | **User decides**: re-plan, route to spec, or `unblock` |
 | implement / fixes_needed | Validation failed, no fix tasks yet | Add `## Fixes` tasks |
 | validate / pending, stale | Everything checked, or the code changed since validation | Gates, review, evidence matrix |

@@ -35,6 +35,16 @@ As a <role>, I want <capability> so that <benefit>.
 ## Edge Cases
 - <Empty / invalid / huge / concurrent / dependency-down: the expected behavior for each>
 
+## Impact
+<Existing code only; delete in a new project. From reading the code, not from memory.>
+- Touches: <modules, endpoints, tables, events, config the change will modify>
+- Depends on it: <callers, public API consumers, other services, jobs, reports: who notices a change>
+- Must not break: <current behavior that has to hold, each with an AC-R id below>
+- Data: <existing data the change reads or migrates; backward compatibility; rollback>
+
+**Regression criteria**
+- AC-R1: Given <current state>, when <existing action>, then <today's result, unchanged>.
+
 ## Constraints
 - <Performance: e.g. p95 < 200 ms at 50 rps>
 - <New project only: Stack: <language, framework, storage, test runner> · Architecture: <one line>>

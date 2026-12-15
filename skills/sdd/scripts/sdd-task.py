@@ -12,6 +12,14 @@ Python 3.8+ stdlib only. Run from the repository root.
   sdd-task.py defer  FEATURE "minor finding left for later"
   sdd-task.py descope FEATURE T009 "reason"   mark [-] + ledger line (prototype stretch scope only)
 
+Existing code (stages/3-implementation.md, "Baseline" and "Pinning behavior"):
+  sdd-task.py baseline FEATURE [--test CMD]  before the first task: run the suite on the untouched code
+                                             (default: project.md's Test command); red stops the work
+  sdd-task.py baseline FEATURE --accept-red --reason WHY   the user's decision to build on a red suite
+  sdd-task.py baseline FEATURE --none        no code yet (start records this by itself)
+  sdd-task.py pin FEATURE T003 --test CMD    characterization test: it MUST PASS on the untouched
+                                             production code; `done` re-runs it, so the behavior holds
+
 Loop budget (stages/3-implementation.md, "Fix loop"): every failed `done` run and every review fix
 round counts. 3 of either per tier; then `done` and `fix` refuse (exit 3).
   sdd-task.py fix      FEATURE T003 --finding TEXT   count a review fix round before re-dispatching
@@ -27,8 +35,9 @@ commit inside their worktree; evidence still lands in this checkout's .sdd/.
 
 In a repository with no commits yet, BASE is git's empty tree, so the first task can be reviewed.
 
-Workspace (scratch, git-ignored): .sdd/<feature>/<task>/{brief.md,base,report.md,red.log,red.json,
-                                                             tests.log,evidence.json}
+Workspace (scratch, git-ignored): .sdd/<feature>/{baseline.json,baseline.log}
+                                  .sdd/<feature>/<task>/{brief.md,base,report.md,red.log,red.json,
+                                                         pin.json,pin.log,tests.log,evidence.json,loop.json}
 Ledger (committed):               <root>/<feature>/progress.md
 """
 from __future__ import annotations
@@ -58,6 +67,7 @@ def _load_assess():
 
 A = _load_assess()
 TRIVIAL_RED = {"false", "exit 1", "/bin/false", "/usr/bin/false", "! true", "test 1 = 0", "[ 1 = 0 ]"}
+TRIVIAL_PASS = {"true", ":", "exit 0", "/bin/true", "/usr/bin/true", "test 1 = 1", "[ 1 = 1 ]"}
 
 
 def die(msg, code=1):
@@ -119,6 +129,49 @@ def warn_if_not_ignored():
         print("warning: .sdd/ is not git-ignored. Add '.sdd/' to .gitignore.", file=sys.stderr)
 
 
+def run_cmd(cmd, log):
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    output = (r.stdout or "") + (r.stderr or "")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("$ %s\n%s\nexit %d\n" % (cmd, output, r.returncode), encoding="utf-8")
+    return r.returncode, last_line(output)
+
+
+def feature_begun(fdir, feature):
+    """True once any task of the feature was started or completed."""
+    wr = A.work_root() / feature
+    if wr.is_dir() and any((d / "base").exists() for d in wr.iterdir() if d.is_dir()):
+        return True
+    return bool(A.parse_ledger(A.read(fdir / "progress.md"))["completed"])
+
+
+def write_json(p, d):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+
+
+def require_baseline(root, feature):
+    """Before a feature's first task: a recorded, non-red baseline. With no code yet it is 'none'."""
+    fdir = Path(root) / feature
+    p = A.work_root() / feature / "baseline.json"
+    bl = A.read_json(p)
+    if bl:
+        if bl.get("status") == "red":
+            die("the baseline is red (`%s` → exit %s) and the user hasn't agreed to build on it. Show them; if they "
+                "agree, run `sdd-task.py baseline %s --accept-red --reason \"<their words>\"`."
+                % (bl.get("test"), bl.get("exit"), feature))
+        return
+    if feature_begun(fdir, feature):
+        return  # work that began before baselines were recorded
+    code = A.existing_code(Path(root))
+    if code:
+        die("this repository already has code (%d source files), so record how its tests behave before you change "
+            "anything: `sdd-task.py baseline %s` (runs project.md's Test command) or `--test \"<full suite>\"`."
+            % (len(code), feature))
+    write_json(p, {"status": "none", "time": now_iso(), "head": current_base(),
+                   "why": "no code yet" if code is not None else "not a git repository: not checked"})
+
+
 def task_block(lines, task):
     """Return (index_of_task_line, block_lines) for task id."""
     for i, l in enumerate(lines):
@@ -143,6 +196,7 @@ def header(lines):
 
 def start_task(root, feature, task, lane=None):
     fdir, work = paths(root, feature, task)
+    require_baseline(root, feature)
     lines = (fdir / "tasks.md").read_text(encoding="utf-8").splitlines()
     i, block = task_block(lines, task)
     box = TASK_LINE.match(lines[i]).group(2).lower()
@@ -166,10 +220,16 @@ def start_task(root, feature, task, lane=None):
                     "lists under **Files:**; if you need another file, report NEEDS_CONTEXT.",
                     "Don't edit docs/sdd/ and don't run `sdd-task.py done`: the orchestrator does both after "
                     "`sdd-task.py join`.", ""]
+    ctx = A.project_context(Path(root))
+    ctx_txt = []
+    if ctx and (ctx["rules"] or ctx["protected"]):
+        ctx_txt = (["## Project rules (%s)" % ctx["path"], ""] + ["- " + r for r in ctx["rules"]] +
+                   (["- Protected paths (the user must OK any edit): " + ", ".join("`%s`" % g for g in ctx["protected"])]
+                    if ctx["protected"] else []) + [""])
     brief.write_text("\n".join(
         ["# Task brief: %s / %s" % (feature, task),
          "", "Spec: %s" % (fdir / "spec.md"), "BASE: %s" % base,
-         "Report file: %s" % report, ""] + lane_txt +
+         "Report file: %s" % report, ""] + lane_txt + ctx_txt +
         ["## Plan header (global constraints apply to this task)", ""] + header(lines) +
         ["", "-" * 60, "## Your task", ""] + block) + "\n", encoding="utf-8")
     return {"task": task, "brief": str(brief), "base": base, "report": str(report)}
@@ -252,6 +312,20 @@ def cmd_done(a):
               "disciplines/systematic-debugging.md." % (a.test, r.returncode, last, log, a.task, loop["failed"],
                                                         loop["cap"]))
         sys.exit(1)
+    pin = A.read_json(work / "pin.json")
+    pin_txt = ""
+    if pin:
+        pcode, plast = run_cmd(pin["test"], work / "pin-check.log")
+        if pcode != 0:
+            loop["failed"] += 1
+            save_loop(work, loop)
+            print("FAIL: the pinned behavior changed: `%s` now exits %d — %s\nlog: %s\n%s is NOT complete (failed "
+                  "run %d of %d). The characterization test describes what callers rely on; if the change is "
+                  "meant, that is a spec question, not a test edit." % (pin["test"], pcode, plast,
+                                                                         work / "pin-check.log", a.task,
+                                                                         loop["failed"], loop["cap"]))
+            sys.exit(1)
+        pin_txt = ", pinned: `%s` → exit 0" % pin["test"]
     base_f = work / "base"
     base = base_f.read_text().strip() if base_f.exists() else None
     head = git("rev-parse", "--verify", "-q", "HEAD")
@@ -261,7 +335,9 @@ def cmd_done(a):
     elif base and head and base == head:
         print("warning: no commits since BASE. Did you commit the task?", file=sys.stderr)
     red = read_red(work)
-    if red is None:
+    if red is None and pin:
+        red_txt = "red: none (behavior pinned)"
+    elif red is None:
         print("warning: no RED record for %s (sdd-task.py red). The reviewer must check the TDD order."
               % a.task, file=sys.stderr)
         red_txt = "red: none"
@@ -271,14 +347,14 @@ def cmd_done(a):
         red_txt = "red: `%s` → exit %s" % (red.get("test"), red.get("exit"))
     (work / "evidence.json").write_text(json.dumps(
         {"task": a.task, "time": now_iso(), "base": base, "head": head, "commits": rng,
-         "test": a.test, "exit": 0, "last": last, "red": red, "note": a.note}, indent=2) + "\n", encoding="utf-8")
+         "test": a.test, "exit": 0, "last": last, "red": red, "pin": pin, "note": a.note}, indent=2) + "\n", encoding="utf-8")
     m = TASK_LINE.match(lines[i])
     lines[i] = m.group(1) + "x" + lines[i][m.end(2):]
     tasks_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     loops = "".join([", failed runs: %d" % loop["failed"] if loop["failed"] else "",
                      ", review rounds: %d" % loop["rounds"] if loop["rounds"] else ""])
-    append_ledger(fdir, "Task %s: complete (commits %s, %s, tests: `%s` → exit 0 — %s%s)%s"
-                  % (a.task, rng, red_txt, a.test, last, loops, " " + a.note if a.note else ""))
+    append_ledger(fdir, "Task %s: complete (commits %s, %s%s, tests: `%s` → exit 0 — %s%s)%s"
+                  % (a.task, rng, red_txt, pin_txt, a.test, last, loops, " " + a.note if a.note else ""))
     print("PASS: %s checked off and recorded in %s" % (a.task, fdir / "progress.md"))
 
 
@@ -400,6 +476,86 @@ def cmd_unblock(a):
     print("extended %s's loop budget by %d attempts (recorded as a ruling)." % (a.task, A.LOOP_CAP))
 
 
+def cmd_baseline(a):
+    not_in_lane("baseline")
+    fdir, work = paths(a.root, a.feature)
+    p = work / "baseline.json"
+    if feature_begun(fdir, a.feature):
+        die("%s has started tasks: the baseline is taken before the first task, on the untouched code." % a.feature)
+    root = Path(a.root)
+    code = A.existing_code(root)
+    if a.none:
+        if code:
+            die("this repository has code (%d source files): run its suite instead (`--test`)." % len(code))
+        write_json(p, {"status": "none", "time": now_iso(), "head": current_base(), "why": "no code yet"})
+        print("BASELINE: none (no code yet). Phase 1 Setup creates the test runner.")
+        return
+    if a.accept_red and not a.reason:
+        die("--accept-red needs --reason: the user's decision, in their words", 2)
+    ctx = A.project_context(root) or {"commands": {}}
+    cmd = a.test or ctx["commands"].get("test")
+    if not cmd:
+        die("no --test given and %s/%s has no `Test:` command." % (root.as_posix(), A.PROJECT_FILE))
+    if " ".join(cmd.split()) in TRIVIAL_PASS:
+        die("`%s` passes without running anything. Run the project's full test suite." % cmd)
+    changed = A.code_changed_since("HEAD", [root.as_posix().rstrip("/") + "/", ".sdd/"]) if code is not None else None
+    if changed:
+        die("the working tree has uncommitted changes outside %s: the baseline is the committed code. Commit or "
+            "stash them first." % root.as_posix())
+    code_rc, last = run_cmd(cmd, work / "baseline.log")
+    rec = {"time": now_iso(), "head": current_base(), "test": cmd, "exit": code_rc, "last": last}
+    if code_rc == 0:
+        rec["status"] = "green"
+        write_json(p, rec)
+        append_ledger(fdir, "Baseline: green at %s — `%s` → exit 0 — %s" % (short(rec["head"]), cmd, last))
+        print("BASELINE GREEN: `%s` → exit 0 — %s\nAny failure from here on is yours." % (cmd, last))
+        return
+    if a.accept_red:
+        rec.update(status="accepted", reason=a.reason)
+        write_json(p, rec)
+        append_ledger(fdir, "Ruling: baseline red at %s accepted by the user — %s — `%s` → exit %d — %s. Validation "
+                            "compares every failure with .sdd/%s/baseline.log" % (short(rec["head"]), a.reason, cmd,
+                                                                                  code_rc, last, a.feature))
+        print("BASELINE RED, ACCEPTED: `%s` → exit %d — %s\nKeep the failing tests as they are; a failure not in "
+              "%s is a regression." % (cmd, code_rc, last, work / "baseline.log"))
+        return
+    rec["status"] = "red"
+    write_json(p, rec)
+    print("BASELINE RED: `%s` exited %d before any change — %s\nlog: %s\nStop and show the user. Build on it only "
+          "if they agree (`--accept-red --reason ...`); otherwise the code base gets fixed first."
+          % (cmd, code_rc, last, work / "baseline.log"))
+    sys.exit(1)
+
+
+def cmd_pin(a):
+    fdir, work = paths(a.root, a.feature, a.task)
+    task_block((fdir / "tasks.md").read_text(encoding="utf-8").splitlines(), a.task)
+    base_f = work / "base"
+    if not base_f.exists():
+        die("run `sdd-task.py start %s %s` first" % (a.feature, a.task))
+    if " ".join(a.test.split()) in TRIVIAL_PASS:
+        die("`%s` passes without testing anything. Run the characterization test itself." % a.test)
+    base = base_f.read_text().strip()
+    if base != "no-git":
+        out = (git("diff", "--name-only", base) or "") + "\n" + (git("ls-files", "--others", "--exclude-standard") or "")
+        root = Path(a.root).as_posix().rstrip("/") + "/"
+        prod = sorted({f for f in out.splitlines() if f.strip() and Path(f).suffix.lower() in A.CODE_EXT
+                       and not A.TEST_PATH.search(f) and not f.startswith(root)})
+        if prod:
+            die("production code changed since BASE (%s): a pin records what the code does *today*. Stash those "
+                "changes, pin, then bring them back." % ", ".join(prod))
+    code_rc, last = run_cmd(a.test, work / "pin.log")
+    if code_rc != 0:
+        print("NOT PINNED: `%s` exited %d on the untouched code — %s\nA characterization test asserts what the code "
+              "does now, even if that looks wrong. Fix the test, not the code.\nlog: %s"
+              % (a.test, code_rc, last, work / "pin.log"))
+        sys.exit(1)
+    write_json(work / "pin.json", {"task": a.task, "time": now_iso(), "head": current_base(), "test": a.test,
+                                   "exit": 0, "last": last})
+    print("PINNED: `%s` → exit 0 — %s\n`done` re-runs it: the change must keep this behavior.\nlog: %s"
+          % (a.test, last, work / "pin.log"))
+
+
 def plan_of(root, feature):
     fdir, _ = paths(root, feature)
     return A.parallel_plan((fdir / "tasks.md").read_text(encoding="utf-8"))
@@ -436,6 +592,7 @@ def cmd_fork(a):
         die("%s can't join this batch; the safe batch is %s (shared files, same-run Consumes, or plan order). "
             "See `sdd-task.py lanes %s`." % (", ".join(stray), ", ".join(first["parallel"]), a.feature))
     head = git("rev-parse", "--verify", "-q", "HEAD") or die("fork needs a git repository with a commit")
+    require_baseline(a.root, a.feature)
     if dirty():
         die("commit (or stash) your changes first: lanes branch from HEAD and would miss them.\n" +
             "\n".join(dirty()))
@@ -546,6 +703,16 @@ def main(argv):
     e.set_defaults(fn=cmd_escalate)
     u = sub.add_parser("unblock"); u.add_argument("feature"); u.add_argument("task")
     u.add_argument("--reason", required=True, help="the user's decision, in their words"); u.set_defaults(fn=cmd_unblock)
+    b = sub.add_parser("baseline"); b.add_argument("feature")
+    bg = b.add_mutually_exclusive_group()
+    bg.add_argument("--test", help="the full suite (default: project.md's Test command)")
+    bg.add_argument("--none", action="store_true", help="no code yet, so nothing to run")
+    b.add_argument("--accept-red", action="store_true", help="the user agreed to build on a failing suite")
+    b.add_argument("--reason", help="with --accept-red: the user's decision, in their words")
+    b.set_defaults(fn=cmd_baseline)
+    pn = sub.add_parser("pin"); pn.add_argument("feature"); pn.add_argument("task")
+    pn.add_argument("--test", required=True, help="the characterization test; it must pass on today's code")
+    pn.set_defaults(fn=cmd_pin)
     ln = sub.add_parser("lanes"); ln.add_argument("feature"); ln.set_defaults(fn=cmd_lanes)
     fk = sub.add_parser("fork"); fk.add_argument("feature"); fk.add_argument("tasks", nargs="+")
     fk.set_defaults(fn=cmd_fork)

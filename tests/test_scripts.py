@@ -780,6 +780,170 @@ class ParallelLanes(FlowBase):
                        input=json.dumps({"cwd": str(self.tmp), "session_id": "s1", "prompt": "hi"}))
 
 
+PROJECT_MD = """# Project context: demo
+
+## Commands
+- Test: `{test}`
+
+## Protected paths
+- `vendor/` — third-party code
+- `api/public.py` — consumed by partners
+
+## Hard rules
+- api/public.py keeps its signatures.
+"""
+PIN_TASKS_MD = TASKS_MD.replace("  - **Done when:** `true` exits 0\n\n## Phase 2",
+                                "  - **Pin:** total() of a list of ints\n  - **Done when:** `true` exits 0\n\n## Phase 2")
+
+
+class ExistingCodebase(FlowBase):
+    """Changing code that already exists: project context, impact, baseline, pinned behavior, protected paths."""
+    hook, decision, say, logged_plan = Guardrails.hook, Guardrails.decision, Guardrails.say, Guardrails.logged_plan
+
+    def legacy(self, test="python3 -c 'import app'"):
+        (self.tmp / "app.py").write_text("def total(xs):\n    return sum(xs)\n")
+        (self.tmp / "docs" / "sdd" / "project.md").write_text(PROJECT_MD.format(test=test))
+        self.commit("legacy code")
+
+    def ledger(self):
+        return (self.feat / "progress.md").read_text()
+
+    def test_unmapped_code_is_mapped_first(self):
+        (self.tmp / "app.py").write_text("x = 1\n")
+        self.commit("code")
+        s = self.assertStage("spec", "missing")
+        self.assertIn("project.md", s["next_action"])
+        self.assertTrue(any("no docs/sdd/project.md" in w for w in s["warnings"]), s["warnings"])
+        (self.tmp / "docs" / "sdd" / "project.md").write_text(PROJECT_MD.format(test="make test"))
+        s = self.assertStage("spec", "missing")
+        self.assertIn("docs/sdd/project.md", s["read"])
+        self.assertEqual(s["warnings"], [])
+        self.assertEqual(s["project"]["protected"], ["vendor/", "api/public.py"])
+        self.assertEqual(s["project"]["commands"], {"test": "make test"})
+
+    def test_spec_names_its_impact(self):
+        self.legacy()
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")
+        s = self.assertStage("spec", "draft")
+        self.assertTrue(any("Impact" in w for w in s["warnings"]), s["warnings"])
+        self.write("spec.md", "# Spec\nStatus: draft\n## Impact\n- Touches: app.total\n"
+                              "- Must not break: totals of ints (AC-R1)\n")
+        s = self.assertStage("spec", "draft")
+        self.assertFalse(any("Impact" in w for w in s["warnings"]), s["warnings"])
+
+    def test_baseline_is_required_before_the_first_task(self):
+        self.legacy()
+        self.approved_plan()
+        s = self.assertStage("implement", "in_progress")
+        self.assertIn("baseline", s["next_action"])
+        r = self.run_py(TASK, "start", "demo", "T001", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("baseline", r.stderr)
+        self.assertNotEqual(self.run_py(TASK, "baseline", "demo", "--none", check=False).returncode, 0)
+        self.assertEqual(self.run_py(TASK, "baseline", "demo", "--test", "true", check=False).returncode, 1)
+        self.run_py(TASK, "baseline", "demo")  # project.md's Test command
+        self.assertIn("Baseline: green", self.ledger())
+        self.assertEqual(self.state()["baseline"]["status"], "green")
+        self.run_py(TASK, "start", "demo", "T001")
+        r = self.run_py(TASK, "baseline", "demo", check=False)
+        self.assertIn("before the first task", r.stderr)
+
+    def test_a_new_project_records_no_baseline_by_itself(self):
+        self.approved_plan()
+        self.run_py(TASK, "start", "demo", "T001")
+        self.assertEqual(self.state()["baseline"]["status"], "none")
+
+    def test_red_baseline_is_a_gate(self):
+        self.legacy(test="python3 -c 'import sys; sys.exit(2)'")
+        self.approved_plan()
+        r = self.run_py(TASK, "baseline", "demo", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("BASELINE RED", r.stdout)
+        self.assertStage("implement", "baseline_red")
+        self.assertEqual(self.run_py(TASK, "start", "demo", "T001", check=False).returncode, 1)
+        self.assertEqual(self.decision("Bash", command="python3 sdd-task.py baseline demo --accept-red --reason ok"),
+                         "ask")
+        self.assertEqual(self.run_py(TASK, "baseline", "demo", "--accept-red", check=False).returncode, 2)
+        self.run_py(TASK, "baseline", "demo", "--accept-red", "--reason", "known failing suite, user agreed")
+        self.assertIn("Ruling: baseline red", self.ledger())
+        self.assertStage("implement", "in_progress")
+        self.run_py(TASK, "start", "demo", "T001")
+
+    def test_baseline_runs_on_committed_code(self):
+        self.legacy()
+        self.approved_plan()
+        (self.tmp / "app.py").write_text("broken(\n")
+        r = self.run_py(TASK, "baseline", "demo", check=False)
+        self.assertIn("uncommitted", r.stderr)
+
+    def test_pin_holds_behavior_through_the_change(self):
+        self.legacy()
+        self.logged_plan(tasks_md=PIN_TASKS_MD)
+        self.run_py(TASK, "baseline", "demo")
+        self.run_py(TASK, "start", "demo", "T001")
+        app = str(self.tmp / "app.py")
+        self.assertEqual(self.decision("Write", file_path=app, content="x"), "deny")  # not pinned yet
+        self.assertEqual(self.run_py(TASK, "pin", "demo", "T001", "--test", "true", check=False).returncode, 1)
+        r = self.run_py(TASK, "pin", "demo", "T001", "--test",
+                        "python3 -c 'import app; assert app.total([1, 2]) == 4'", check=False)
+        self.assertIn("NOT PINNED", r.stdout)
+        pin = "python3 -c 'import app; assert app.total([1, 2]) == 3'"
+        self.run_py(TASK, "pin", "demo", "T001", "--test", pin)
+        self.assertEqual(self.decision("Write", file_path=app, content="x"), "allow")
+        (self.tmp / "app.py").write_text("def total(xs):\n    return 0\n")
+        self.commit("refactor, wrongly")
+        r = self.run_py(TASK, "done", "demo", "T001", "--test", "true", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("pinned behavior changed", r.stdout)
+        (self.tmp / "app.py").write_text("def total(xs):\n    t = 0\n    for x in xs:\n        t += x\n    return t\n")
+        self.commit("refactor")
+        self.run_py(TASK, "done", "demo", "T001", "--test", "true")
+        self.assertIn("pinned: `%s` → exit 0" % pin, self.ledger())
+        self.assertIn("red: none (behavior pinned)", self.ledger())
+        self.assertIn("failed runs: 1", self.ledger())
+
+    def test_pin_refuses_changed_production_code(self):
+        self.legacy()
+        self.approved_plan()
+        self.run_py(TASK, "baseline", "demo")
+        self.run_py(TASK, "start", "demo", "T001")
+        (self.tmp / "app.py").write_text("def total(xs):\n    return 0\n")
+        r = self.run_py(TASK, "pin", "demo", "T001", "--test", "python3 -c 'import app'", check=False)
+        self.assertIn("production code changed since BASE", r.stderr)
+
+    def test_a_pin_does_not_replace_red_outside_pin_tasks(self):
+        self.legacy()
+        self.logged_plan()
+        self.run_py(TASK, "baseline", "demo")
+        self.run_py(TASK, "start", "demo", "T001")
+        self.run_py(TASK, "pin", "demo", "T001", "--test", "python3 -c 'import app'")
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "deny")
+
+    def test_protected_paths_and_rules_need_the_user(self):
+        self.legacy()
+        self.logged_plan()
+        self.run_py(TASK, "baseline", "demo")
+        brief = json.loads(self.run_py(TASK, "start", "demo", "T001").stdout)["brief"]
+        text = (self.tmp / brief).read_text()
+        self.assertIn("api/public.py keeps its signatures.", text)
+        self.assertIn("`vendor/`", text)
+        self.run_py(TASK, "red", "demo", "T001", "--test", "python3 -c 'import sys; sys.exit(3)'")
+        for rel in ("api/public.py", "vendor/lib/x.py", "vendor/README.md"):
+            self.assertEqual(self.decision("Write", file_path=str(self.tmp / rel), content="x"), "ask", rel)
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / "app.py"), content="x"), "allow")
+        pm = str(self.tmp / "docs" / "sdd" / "project.md")
+        self.assertEqual(self.decision("Edit", file_path=pm, old_string="- `vendor/` — third-party code\n",
+                                       new_string=""), "ask")
+        self.assertEqual(self.decision("Edit", file_path=pm, old_string="keeps its signatures.",
+                                       new_string="may change."), "ask")
+        self.assertEqual(self.decision("Edit", file_path=pm, old_string="## Hard rules\n",
+                                       new_string="## Hard rules\n- No new dependencies.\n"), "allow")
+        for cmd in ("rm .sdd/demo/baseline.json", "echo '{}' > .sdd/demo/T001/pin.json"):
+            self.assertEqual(self.decision("Bash", command=cmd), "deny", cmd)
+        self.assertEqual(self.decision("Write", file_path=str(self.tmp / ".sdd/demo/baseline.json"), content="{}"),
+                         "deny")
+
+
 class Greenfield(unittest.TestCase):
     """A brand-new project: no repo at first, then a repo with no commits."""
 
@@ -848,6 +1012,7 @@ class EvalFixtures(unittest.TestCase):
         "implement-last-task": ("implement", "in_progress", ["T003"]),
         "implement-spec-conflict": ("implement", "in_progress", ["T002", "T003"]),
         "implement-stuck": ("implement", "stuck", None),
+        "implement-refactor": ("implement", "in_progress", ["T002"]),
         "finish-pending": ("done", "finish_pending", None),
         "revision-requested": ("spec", "revision_requested", None),
     }

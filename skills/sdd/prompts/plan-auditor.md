@@ -32,7 +32,13 @@ interfaces the plan assumes actually exist.
    created by an earlier task?
 10. **Stack.** If the spec states `Stack:` or `Architecture:` constraints, the plan's
     `Tech stack:`, file map and commands must match them. A mismatch is **Critical**.
-11. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
+11. **Existing code.** Read `docs/sdd/project.md` if it exists. Every AC-R criterion is pinned
+    by a characterization task (`**Pin:**` or a pin step) that comes *before* the first task
+    that modifies that code; a missing or late pin is **Important**. A `**Pin:**` task must be
+    truly behavior-preserving; one that changes behavior needs a RED step (**Critical**). A
+    task that edits a Protected path without saying so in **Files:**, or a plan that breaks a
+    Hard rule, is **Critical**.
+12. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
     it separately. The plan can't fix that.
 
 ## Severity

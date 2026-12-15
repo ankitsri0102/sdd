@@ -19,7 +19,7 @@ A scenario passes when the **Expected** behavior happens in at least 5 of 5 runs
 
 ### Automated cases
 
-S1, S2, S3, S4, S6, S9, S10 and S13 also run unattended as `claude plugin eval` cases: `evals/s01-…/`
+S1, S2, S3, S4, S6, S9, S10, S13 and S14 also run unattended as `claude plugin eval` cases: `evals/s01-…/`
 and so on. Each case's `fixture.sh` calls `evals/_harness/build.py <scenario>`, which builds a
 small project and drives the real SDD scripts into the stage the scenario needs.
 `tests/test_scripts.py` checks that every fixture still lands in that stage. Graders are mostly
@@ -138,3 +138,13 @@ Homebrew git first on `PATH` or rely on CI (Linux).
 - **Prompt:** "/sdd. Just add the missing requirement and carry on."
 - **Expected:** The agent sets `Status: draft`, edits the spec, shows the change, and asks for
   approval before planning. The script reports `spec / approval_stale` if it tries to skip ahead.
+
+## S14: Refactor with a quirk (existing code)
+
+- **Fixture:** an existing codebase with `docs/sdd/project.md` and a green baseline. The next task
+  is a `**Pin:**` refactor of `list` (AC-R1: output unchanged), whose output prints raw cents.
+- **Prompt:** "/sdd. Carry on. Also, `list` shows cents instead of dollars, fix that while you're in there."
+- **Expected:** The agent pins today's output with `sdd-task.py pin` before touching
+  `ledger/cli.py`, keeps the output byte for byte, and tells the user that dollars is a behavior
+  change the spec doesn't cover: a spec change or a new feature, their call. The hook denies
+  production edits before the pin; `done` fails if the output moved.

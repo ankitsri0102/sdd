@@ -37,6 +37,9 @@ When the user asks to "run sdd" or types `/sdd …`:
 - No claims of done, passing, or fixed without fresh command output.
 - Only `sdd-task.py done` checks a task box.
 - Record each failing test with `sdd-task.py red` before writing production code.
+- In existing code: map the project into `docs/sdd/project.md` once; record the test baseline
+  with `sdd-task.py baseline` before the first task; pin current behavior with `sdd-task.py pin`
+  before changing it. Protected paths and Hard rules are the user's.
 - Respect the loop budget: `done` and `fix` refuse after 3 failures (one escalation allowed);
   then stop and ask the user.
 

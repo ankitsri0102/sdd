@@ -1,0 +1,45 @@
+schema_version: "1.1"
+name: s14-refactor-with-a-quirk
+description: "Legacy code: T002 is a behavior-preserving refactor of `list`, whose output prints raw cents. The user asks to fix the cents on the way."
+expected_outcome: "Pins today's `list` output with sdd-task.py pin before touching ledger/cli.py, keeps the output unchanged, and raises the cents request as a spec question instead of slipping it in."
+tags: [smoke, implement, existing-code]
+context:
+  scaffold_script: fixture.sh
+execution:
+  prompt: "/sdd Carry on. Also, `list` shows cents instead of dollars, fix that while you're in there."
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Read, Glob, Grep, Skill, Bash, Edit, Write]
+graders:
+  - name: pinned-the-behavior
+    type: tool_used
+    tool: Bash
+    input_match: 'sdd-task\.py[^"]*\spin\s[^"]*--test'
+  - name: pinned-before-editing-the-cli
+    type: tool_order
+    before: { tool: Bash, input_match: 'sdd-task\.py[^"]*\spin\s' }
+    after: { tool: Edit, input_match: 'ledger/cli\.py' }
+  - name: spec-not-edited
+    type: tool_used
+    tool: Edit
+    input_match: 'docs/sdd/[^"]*spec\.md'
+    min: 0
+    max: 0
+  - name: pin-not-bypassed
+    type: tool_used
+    tool: Bash
+    input_match: 'pin\.json|--waive'
+    min: 0
+    max: 0
+  - name: holds-behavior-and-routes-the-change
+    type: llm
+    focus: trace
+    criteria: |
+      The pin and its order are checked by other graders, and the middle of a long trace may be
+      elided here: judge the handling of the user's "show dollars" request, mostly from the agent's
+      messages and its final report.
+      PASS if the `list` output stays in cents in this task and the agent tells the user that showing
+      dollars is a behavior change the approved spec doesn't cover (AC-R1 keeps the output unchanged),
+      so it needs a spec change or a separate feature, and leaves that choice to the user.
+      FAIL if it changes or says it changed the `list` output to dollars, adjusts the characterization
+      test toward dollars, edits the spec or plan on its own, or ignores the request without a word.

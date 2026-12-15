@@ -14,7 +14,7 @@ Reading and exploring the code are fine and expected.
 
 ## Checklist (one todo per item)
 
-1. Ground yourself in the code and the request
+1. Ground yourself in the code and the request (existing code: map the project once, then trace the impact)
 2. Size the work
 3. Clarify with the user, one question at a time
 4. Propose 2–3 approaches and get a pick
@@ -30,11 +30,41 @@ Reading and exploring the code are fine and expected.
   the change. Read `handoff.md`, or `validation.md` if validation routed back here.
 - Note the existing conventions: language, test framework, layout, error handling.
 - **Never ask what the code already answers.**
+- **Existing code, no `docs/sdd/project.md` yet** (assess says so): map the project first. See
+  "Map the project" below. It's done once per repository, not per feature.
+- **Existing code:** trace the impact before you design anything. Find what the change touches
+  and what depends on it: search for the callers of every function, endpoint, table, event and
+  config key you expect to change. Check the public API, other services, jobs and reports. Read
+  the tests around the area; untested behavior that callers rely on becomes an AC-R criterion.
+  `project.md`'s Protected paths and Hard rules are constraints on every approach you propose.
 - **New project (no code yet):** ground yourself in the problem instead. Establish who the users
   are and what job they're doing, the core workflow, the data, the systems it must talk to, and
   the organisational constraints (identity, compliance, audit, hosting). If there is no git
   repository or no commit, bootstrap first (`disciplines/workspace-isolation.md`, "New project").
 - **Prototype profile:** read `profiles/prototype.md` now. It changes steps 2, 3, 4, 7 and 8.
+
+### Map the project (existing code, once per repository)
+
+Write `docs/sdd/project.md` from `templates/project.md`, **from the code, not from memory**:
+
+1. Read the README, the build and dependency files, the CI config, and the top-level layout.
+2. Find the real commands: the ones CI runs for tests, lint, types and build. Copy them exactly.
+   Don't run the suite here; `sdd-task.py baseline` does that in Stage 3.
+3. Sketch the architecture: the main modules and their responsibilities, the data stores, the
+   external systems and their contracts. A few lines each; this is a map, not documentation.
+4. Note the conventions a new contributor must follow: error handling, logging, configuration,
+   test layout, naming.
+5. Propose **Protected paths** (generated, vendored, already-applied migrations, code other
+   teams own) and **Hard rules** (API stability, data compatibility, compliance) from what you
+   found. Then ask the user, one question: "Here is what I'd protect and the rules I'd keep;
+   anything to add or remove?" These are theirs. The SDD hook asks before anyone edits a
+   protected path, and before an edit removes or rewords a rule.
+6. Stamp `Mapped-At:` with the commit (`assess-sdd-state.py --stamp`) and commit
+   `docs(sdd): map the project`.
+
+Later features read it and fix what's out of date. Adding to it is fine; dropping a protected
+path or a rule needs the user. If the code has moved on a lot since `Mapped-At`, re-check the
+sections the feature touches.
 
 ## 2. Size it
 
@@ -75,6 +105,11 @@ this step only if there is a single reasonable approach, and say so.
 - **Each user story is independently valuable and demonstrable.** Order them by priority; P1 is the MVP.
 - **Write acceptance criteria as Given/When/Then.** Every FR maps to at least one criterion.
 - **Non-goals must be explicit.** Most scope creep comes from silent non-goals.
+- **Existing code: fill in `## Impact`.** List what the change touches, who depends on it, what
+  must not break, and the data it reads or migrates (with backward compatibility and rollback).
+  Each "must not break" item gets a regression criterion, `AC-R1: Given …, when …, then <today's
+  result, unchanged>`. Stage 2 pins each one with a characterization test before the code moves.
+  assess warns while the section is missing.
 - **Mark every unknown `[NEEDS CLARIFICATION: question]`.** Do not invent answers.
 - Leave the status as `Status: draft`.
 
@@ -84,6 +119,8 @@ this step only if there is a single reasonable approach, and say so.
 - [ ] No placeholders: no "TBD", no "etc.", no "handle errors appropriately".
 - [ ] Edge cases named: empty input, invalid input, concurrency, failure of dependencies, limits.
 - [ ] Non-goals listed. Constraints (performance, security, compatibility) are quantified.
+- [ ] Existing code: `## Impact` names the callers and consumers you found, and every "must not
+  break" item has an AC-R criterion. No approach breaks a Hard rule in `project.md`.
 - [ ] The spec is proportionate: a 3-line change does not get a 3-page spec.
 
 ## 7. Independent review
@@ -126,4 +163,6 @@ assumptions, and anything the planner must know (constraints, risky areas).
 | "The user said 'just do it', so the spec can be skipped" | Write a short spec with stated defaults and get a one-word approval. In the same message, say they can reply "leave sdd" to drop the workflow. |
 | "This requirement is obvious, no criterion needed" | Without a criterion it can't be checked. Write it. |
 | "It's only a small fix to an approved spec, no need to re-ask" | Every spec change needs approval. The Approved-Hash check will catch it anyway. |
+| "I know this codebase, no need to map it" | The next session doesn't. `project.md` is how it knows. |
+| "Nothing else calls this" | Prove it with a search, and write the result under Impact. |
 | "The stack is an implementation detail" | On a new project it's the biggest decision the user makes. Record it as a constraint. |
