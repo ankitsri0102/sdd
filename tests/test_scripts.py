@@ -18,6 +18,7 @@ SCRIPTS = ROOT / "skills" / "sdd" / "scripts"
 ASSESS = SCRIPTS / "assess-sdd-state.py"
 TASK = SCRIPTS / "sdd-task.py"
 HOOK = SCRIPTS / "sdd-hook.py"
+INSTALL = SCRIPTS / "sdd-install.py"
 
 TASKS_MD = """# Tasks: demo
 Spec: spec.md
@@ -565,6 +566,124 @@ Mode: {mode}
 
 ## Fixes
 """
+
+
+class AnyAgent(FlowBase):
+    """The same guards behind each agent's hook format, and the installer that wires them up."""
+
+    hook = Guardrails.hook
+    say = Guardrails.say
+    logged_plan = Guardrails.logged_plan
+
+    def agent_hook(self, agent, event, payload):
+        data = dict({"cwd": str(self.tmp)}, **payload)
+        r = subprocess.run([sys.executable, str(HOOK), "--agent", agent, event], cwd=self.tmp,
+                           input=json.dumps(data), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("internal error", r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else {}
+
+    def test_each_agent_is_denied_a_hand_ticked_box(self):
+        self.logged_plan()
+        rel = "docs/sdd/demo/tasks.md"
+        old, new = "- [ ] **T001: create module**", "- [x] **T001: create module**"
+        patch = "*** Begin Patch\n*** Update File: %s\n@@\n-%s\n+%s\n*** End Patch\n" % (rel, old, new)
+        cases = [
+            ("copilot", {"toolName": "edit", "toolArgs": json.dumps({"path": rel, "old_str": old, "new_str": new})},
+             lambda o: o["permissionDecision"]),
+            ("gemini", {"tool_name": "replace", "tool_input": {"file_path": rel, "old_string": old, "new_string": new}},
+             lambda o: o["decision"]),
+            ("codex", {"tool_name": "apply_patch", "tool_input": {"command": patch}},
+             lambda o: o["hookSpecificOutput"]["permissionDecision"]),
+            ("devin", {"tool_name": "edit", "tool_input": {"file_path": rel, "old_string": old, "new_string": new}},
+             lambda o: o["decision"]),
+            ("cursor", {"tool_name": "Edit", "tool_input": {"file_path": rel, "old_string": old, "new_string": new}},
+             lambda o: o["permission"]),
+        ]
+        for agent, payload, verdict in cases:
+            self.assertIn(verdict(self.agent_hook(agent, "pretool", payload)), ("deny", "block"), agent)
+        harmless = {"toolName": "edit", "toolArgs": {"path": rel, "old_str": "stdlib only", "new_str": "stdlib"}}
+        self.assertEqual(self.agent_hook("copilot", "pretool", harmless), {})
+        self.assertEqual(self.agent_hook("copilot", "pretool", {"toolName": "view", "toolArgs": {"path": rel}}), {})
+
+    def test_a_patch_is_checked_file_by_file(self):
+        self.say("hi")
+        self.write("spec.md", "# Spec\nStatus: draft\n")
+        patch = "*** Begin Patch\n*** Add File: README.md\n+hi\n*** Add File: src/app.py\n+x\n*** End Patch\n"
+        out = self.agent_hook("codex", "pretool", {"tool_name": "apply_patch", "tool_input": {"command": patch}})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        shell = {"tool_name": "exec_command", "tool_input": {"command": ["bash", "-lc", "apply_patch <<'EOF'\n%sEOF" % patch]}}
+        self.assertEqual(self.agent_hook("codex", "pretool", shell)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_without_a_native_ask_the_users_yes_allows_the_call_once(self):
+        self.logged_plan()
+        push = {"toolName": "bash", "toolArgs": {"command": "git push --force origin feature"}}
+        out = self.agent_hook("copilot", "pretool", push)
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("ask the user", out["permissionDecisionReason"])
+        self.assertEqual(self.decision_cursor(), "ask")  # Cursor can ask natively
+        self.agent_hook("copilot", "prompt", {"prompt": "yes, go ahead"})
+        self.assertEqual(self.agent_hook("copilot", "pretool", push), {})            # allowed once
+        self.assertEqual(self.agent_hook("copilot", "pretool", push)["permissionDecision"], "deny")  # not twice
+        self.agent_hook("copilot", "prompt", {"prompt": "no, don't"})
+        self.assertEqual(self.agent_hook("copilot", "pretool", push)["permissionDecision"], "deny")
+        forge = {"toolName": "bash", "toolArgs": {"command": "echo '{}' > .sdd/asks.json"}}
+        self.assertEqual(self.agent_hook("copilot", "pretool", forge)["permissionDecision"], "deny")
+
+    def decision_cursor(self):
+        return self.agent_hook("cursor", "pretool", {"tool_name": "Shell",
+                                                     "tool_input": {"command": "git reset --hard HEAD"}})["permission"]
+
+    def test_approvals_stop_and_session_in_each_format(self):
+        self.say("hi")
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")
+        out = self.agent_hook("gemini", "prompt", {"prompt": "approved", "session_id": "g1"})
+        self.assertIn("recorded the user's approval", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn('"session": "g1"', (self.tmp / ".sdd/approvals.jsonl").read_text())
+        self.assertEqual(self.agent_hook("copilot", "stop", {"sessionId": "c1"})["decision"], "block")
+        self.assertEqual(self.agent_hook("gemini", "stop", {})["decision"], "deny")
+        self.assertIn("followup_message", self.agent_hook("cursor", "stop", {}))
+        self.assertEqual(self.agent_hook("copilot", "stop", {"stop_hook_active": True}), {})
+        self.assertIn("SDD state", self.agent_hook("copilot", "session", {"source": "resume"})["additionalContext"])
+        self.assertEqual(self.agent_hook("copilot", "session", {"source": "startup"}), {})
+
+    def install(self, *agents, check=True):
+        return self.run_py(INSTALL, str(self.tmp), *sum((["--agent", a] for a in agents), []), check=check)
+
+    def test_installer_wires_every_agent_and_is_idempotent(self):
+        (self.tmp / "AGENTS.md").write_text("# House rules\n- tabs\n")
+        (self.tmp / ".gemini").mkdir()
+        (self.tmp / ".gemini/settings.json").write_text(json.dumps(
+            {"theme": "x", "hooks": {"BeforeTool": [{"matcher": "x", "hooks": [{"type": "command", "command": "mine"}]}]}}))
+        self.install("all")
+        for rel in (".claude/skills/sdd/SKILL.md", ".github/skills/sdd/SKILL.md", ".cursor/skills/sdd/SKILL.md",
+                    ".agents/skills/sdd/scripts/sdd-hook.py", ".github/prompts/sdd.prompt.md", ".cursor/commands/sdd.md",
+                    ".gemini/commands/sdd.toml", ".devin/workflows/sdd.md"):
+            self.assertTrue((self.tmp / rel).is_file(), rel)
+        for rel in (".claude/settings.json", ".github/hooks/sdd.json", ".cursor/hooks.json", ".codex/hooks.json",
+                    ".gemini/settings.json", ".devin/hooks.v1.json"):
+            self.assertIn("sdd-hook.py --agent", (self.tmp / rel).read_text(), rel)
+        gem = json.loads((self.tmp / ".gemini/settings.json").read_text())
+        self.assertEqual(gem["theme"], "x")
+        self.assertEqual(gem["hooks"]["BeforeTool"][0]["hooks"][0]["command"], "mine")
+        self.assertIn("AGENTS.md", gem["context"]["fileName"])
+        self.assertEqual(json.loads((self.tmp / ".github/hooks/sdd.json").read_text())["version"], 1)
+        self.assertIn("already up to date", self.install("all").stdout)
+        agents_md = (self.tmp / "AGENTS.md").read_text()
+        self.assertTrue(agents_md.startswith("# House rules"))
+        self.assertEqual(agents_md.count("<!-- sdd:begin -->"), 1)
+        self.assertIn(".sdd/", (self.tmp / ".gitignore").read_text())
+
+    def test_installed_hook_runs_from_the_installed_copy(self):
+        self.install("copilot")
+        hook = self.tmp / ".github/skills/sdd/scripts/sdd-hook.py"
+        cmd = json.loads((self.tmp / ".github/hooks/sdd.json").read_text())["hooks"]["preToolUse"][0]["bash"]
+        self.assertIn(".github/skills/sdd/scripts/sdd-hook.py --agent copilot pretool", cmd)
+        self.write("spec.md", "# Spec\nStatus: draft\n")
+        r = subprocess.run(["bash", "-c", cmd], cwd=self.tmp, capture_output=True, text=True,
+                           input=json.dumps({"toolName": "create", "toolArgs": {"path": "src/app.py", "file_text": "x"}}))
+        self.assertTrue(hook.is_file())
+        self.assertEqual(json.loads(r.stdout)["permissionDecision"], "deny", r.stderr)
 
 
 def load_assess_module():

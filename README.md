@@ -2,6 +2,9 @@
 
 A disciplined, gated development workflow for any feature, fix, or change. It is invoked
 explicitly with **`/sdd`** and never starts on its own (`disable-model-invocation: true`).
+It runs in Claude Code as a plugin, and in GitHub Copilot, Cursor, OpenAI Codex, Gemini CLI,
+Devin or any agent that reads `AGENTS.md` through one installer, guardrail hooks included
+([Other agents](#other-agents-copilot-cursor-codex-gemini-devin)).
 
 Inspired by [obra/superpowers](https://github.com/obra/superpowers). It adapts their proven
 techniques into one orchestrated, four-stage, resumable cycle:
@@ -61,7 +64,9 @@ skills/sdd/
     ├── sdd-task.py              start / red / done / review / ruling / defer / descope,
     │                            fix / escalate / unblock (loop budget), lanes / fork / join (parallel),
     │                            baseline / pin (existing code)
-    └── sdd-hook.py              Claude Code hooks: approvals, guards, handoff check, state restore
+    ├── sdd-hook.py              agent hooks: approvals, guards, handoff check, state restore
+    ├── sdd_agents.py            each agent's hook event and answer format, tool names, apply_patch
+    └── sdd-install.py           installs SDD into a repo for Copilot, Cursor, Codex, Gemini, Devin, Claude
 tests/test_scripts.py            end-to-end state-machine tests (temporary git repos)
 evals/s*/                        behavioral eval cases (claude plugin eval)
 evals/_harness/                  fixture builder and results summary for the evals
@@ -117,6 +122,46 @@ To make it available to a whole team, add it to the repo's `.claude/settings.jso
 
 - **Project:** `cp -R skills/sdd <target-repo>/.claude/skills/sdd`
 - **Personal:** `cp -R skills/sdd ~/.claude/skills/sdd`
+
+### Other agents (Copilot, Cursor, Codex, Gemini, Devin)
+
+From a clone of this repo, install into the target repo for one or more agents:
+
+```
+python3 skills/sdd/scripts/sdd-install.py <target-repo> --agent copilot --agent cursor
+python3 skills/sdd/scripts/sdd-install.py <target-repo> --agent all --dry-run
+```
+
+| `--agent` | Skill (Agent Skills format) | `/sdd` command | Hooks |
+|-----------|-----------------------------|----------------|-------|
+| `copilot` (CLI, cloud agent, VS Code) | `.github/skills/sdd` | `.github/prompts/sdd.prompt.md` | `.github/hooks/sdd.json` |
+| `cursor` | `.cursor/skills/sdd` | `.cursor/commands/sdd.md` | `.cursor/hooks.json` |
+| `codex` | `.agents/skills/sdd` | the skill (`$sdd`) | `.codex/hooks.json` |
+| `gemini` | `.agents/skills/sdd` | `.gemini/commands/sdd.toml` | `.gemini/settings.json` |
+| `devin` (Devin, Devin Desktop/CLI) | `.agents/skills/sdd` | `.devin/workflows/sdd.md` | `.devin/hooks.v1.json` |
+| `claude` (without the plugin) | `.claude/skills/sdd` | the skill | `.claude/settings.json` |
+| `generic` (any agent that reads `AGENTS.md`) | `.agents/skills/sdd` | "run sdd" | wire `sdd-hook.py` by hand |
+
+Every install also adds an SDD block to `AGENTS.md` (between `<!-- sdd:begin -->` and
+`<!-- sdd:end -->`) and `.sdd/` to `.gitignore`. Existing hooks, settings and `AGENTS.md` text are
+kept; re-running replaces only SDD's own entries, so it is also how you upgrade. Commit the
+result so cloud agents (Copilot cloud agent, Devin) get it too. `--no-hooks` skips the hooks.
+
+The hooks run the same guards as the Claude Code plugin, through `sdd-hook.py --agent <name>`,
+which reads each agent's event format and answers in it. Differences:
+
+- **No "ask" prompt** in Copilot, Codex, Gemini or Devin: a call that needs your OK (force-push,
+  protected path, `unblock`...) is denied with "ask the user". Answer yes and the agent's retry
+  of that exact call goes through, once (`.sdd/asks.json`, write-protected like the evidence).
+- **Copilot** drops output from its prompt hook, so the "recorded your approval" note is not
+  shown there; the approval is still logged. Its tool hook fails closed: without `python3` (or
+  `python` on Windows) on the PATH, every guarded tool call is refused.
+- **Cursor**'s hook format could not be checked against its current documentation; its adapter
+  follows the published `hooks.json` format and is best-effort.
+- Copilot CLI and Devin also read `.claude/settings.json`: install `claude` hooks alongside them
+  and the guards run twice (harmless, but slower). Keep one.
+
+Without hooks the workflow still works; the agent is then the only one enforcing the rules.
 
 ### Either way
 
@@ -257,7 +302,8 @@ The script tracks the clock (`Timebox:` + `Started:` in the spec) and warns when
 over its share. Scope is cut; evidence never is.
 
 To inspect state by hand, from the target repo's root (`<skill-dir>` is wherever the skill
-lives: `.claude/skills/sdd`, `~/.claude/skills/sdd`, or the installed plugin's `skills/sdd`):
+lives: `.claude/skills/sdd`, `.github/skills/sdd`, `.cursor/skills/sdd`, `.agents/skills/sdd`, the
+same under `~`, or the installed plugin's `skills/sdd`):
 
 ```
 python3 <skill-dir>/scripts/assess-sdd-state.py --format text

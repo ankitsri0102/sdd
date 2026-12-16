@@ -79,8 +79,9 @@ project" notes in the stages.
    ```
    `<skill-dir>` is `${CLAUDE_SKILL_DIR}`, the directory this file is in. Every stage, discipline
    and prompt file that says `<skill-dir>` means this same path. If the variable above was not
-   filled in, it is `.claude/skills/sdd` for a project install, `~/.claude/skills/sdd` for a
-   personal one, or the plugin's `skills/sdd` directory when installed as a plugin. Use `--format json` when you need fields such as
+   filled in, it is the directory holding this SKILL.md: `.claude/skills/sdd`, `.github/skills/sdd`,
+   `.cursor/skills/sdd` or `.agents/skills/sdd` for a project install (see `scripts/sdd-install.py`),
+   the same under `~` for a personal one, or the plugin's `skills/sdd` directory. Use `--format json` when you need fields such as
    `task_progress` or `hashes`.
 2. **Route** on `$ARGUMENTS`:
 
@@ -138,11 +139,14 @@ project" notes in the stages.
   its own finishing gate (`validate / increment_finish_pending`) before later phases start.
 
 **Hooks.** As a plugin, SDD also installs Claude Code hooks (`hooks/hooks.json`, script
-`scripts/sdd-hook.py`). They block skipped steps: spec edits during implementation, hand-ticked
+`scripts/sdd-hook.py`); `scripts/sdd-install.py` wires the same hooks into Copilot, Cursor, Codex,
+Gemini CLI and Devin. They block skipped steps: spec edits during implementation, hand-ticked
 boxes, code before a RED run or outside Stage 3, and lanes straying outside their task's files.
 They ask before destructive commands, before extending a loop budget or accepting a red
 baseline, before edits or shell writes under a protected path, and before an edit drops a project rule. They
-make you update the handoff before ending a turn. A denial names the step to take; take it.
+make you update the handoff before ending a turn. A denial names the step to take; take it. Where the agent has no "ask"
+prompt, a denial that says the user must OK it means: ask them, and after their yes retry the
+same call once.
 Never work around a hook.
 
 Between gates, **keep going**: no "should I continue?" stalls. Settle small ambiguities
