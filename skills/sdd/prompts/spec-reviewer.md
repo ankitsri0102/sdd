@@ -34,6 +34,11 @@ Also check for:
    from `## Impact`, and any "must not break" item without an AC-R criterion, is **Blocking**.
    So is a requirement that breaks one of `project.md`'s Hard rules.
 
+8. **Non-functional and cross-cutting.** A quantified constraint or a cited NFR with no `AC-N`
+   criterion saying how it is measured is **Should answer**. If `docs/sdd/cross-cutting.md`
+   exists, a concern the feature obviously touches (a new endpoint and authentication, personal
+   data and privacy) missing from `## Cross-cutting` is **Should answer**.
+
 Rules:
 
 - Don't propose features. Don't rewrite the spec.

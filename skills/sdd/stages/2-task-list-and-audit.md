@@ -40,7 +40,16 @@ Copy `templates/tasks.md`. Organize the tasks into phases:
 1. **Phase 1, Setup**: only what the stories need: config, dependencies, scaffolding. On a new
    project it scaffolds the stack, installs the test runner, and adds one passing smoke test.
    That creates the baseline Stage 3 needs.
-2. **Phase 2, Foundations**: shared pieces that block every story.
+2. **Phase 2, Foundations**: shared pieces that block every story. Use the shared pieces
+   `cross-cutting.md` names (auth, logging, errors, config) instead of building new ones; if the
+   piece doesn't exist yet (the walking skeleton builds them), this phase builds it to that standard.
+
+**Cross-cutting and non-functional work.** Copy the `cross-cutting.md` standards this feature
+touches into `## Global Constraints`, so every task brief carries them. Each `AC-N` criterion in
+the spec gets a task whose **Done when** measures it (a load test, a timing assertion, an a11y
+check) and records the number; `assess` warns about an AC-N no task names. Each concern the spec's
+`## Cross-cutting` lists is covered by a task that tests it (an unauthenticated call is refused, an
+audit row is written), not only by a reviewer's eye.
 3. **Phase 3 onward**: one phase per user story, in priority order. Each phase ends at a
    **Checkpoint**: a demo-able, independently testable increment.
 4. **Final phase, Polish**: docs and hardening. Keep it small; fold most docs into the tasks that need them.

@@ -2,7 +2,7 @@
 name: sdd
 description: Spec-driven development orchestrator. Runs a gated four-stage cycle (Spec Generation, Task List & Audit, Implementation, Validation) with file-based handoffs. Invoked explicitly by the user as /sdd; never start it on your own.
 disable-model-invocation: true
-argument-hint: "[feature-name] | new <feature> [--timebox 4h] | status | next | spec | tasks | implement | validate | list"
+argument-hint: "[feature-name] | new <feature> [--timebox 4h] | discover <product> | status | next | spec | tasks | implement | validate | list"
 ---
 
 # /sdd: Spec-Driven Development
@@ -36,12 +36,21 @@ want to skip ahead "because it's simple", that is the signal to run the script a
 
 | Stage | Read | Produces | Ends with |
 |-------|------|----------|-----------|
+| 0 Discovery (new products, large work) | `stages/0-discovery.md` | `docs/sdd/discovery.md` | **GATE:** the user approves the discovery |
 | 1 Spec Generation | `stages/1-spec-generation.md` | `spec.md` | **GATE:** the user approves the spec |
 | 2 Task List & Audit | `stages/2-task-list-and-audit.md` | `tasks.md`, `audit.md` | **GATE:** the user approves the plan and picks a mode |
 | 3 Implementation | `stages/3-implementation.md` | code, commits, `progress.md` | every task `[x]` with ledger evidence |
 | 4 Validation | `stages/4-validation.md` | `validation.md` | PASS, then **GATE:** the finishing menu |
 
 Artifacts live in `docs/sdd/<feature>/`. Scratch files live in `.sdd/<feature>/` (git-ignored).
+
+**Discovery before a new product.** A new product or system from a problem statement starts
+with Stage 0, before the roadmap, the ADRs and the first spec. It covers the problem and its
+evidence, users and stakeholders, value and success metrics, alternatives and build vs buy, 2–3
+directions narrowed to one, NFRs with numbers, security and compliance, data and system
+context, risks, feasibility spikes, and rough cost. The output is `docs/sdd/discovery.md`, which
+the user approves. While it exists unapproved, `assess` starts no feature (`spec / discovery_*`).
+A single feature or fix skips it.
 
 **Shipping in increments.**
 - **Within a feature:** the P1 stories are the MVP. A `## Release: <name>` cut-line in
@@ -58,6 +67,14 @@ weighed against the NFRs and the organisation's constraints, the pick, its conse
 project writes them before its first spec; any feature that adds such a choice writes one
 (`stages/1-spec-generation.md`, "Architecture decisions"). Specs cite them; the plan auditor and
 final reviewer hold the code to them.
+
+**Features and cross-cutting concerns.**
+- **Roadmap features come from the user journeys:** vertical slices, each marked with what it
+  serves (`serves: J1, M1`) and scored for value, effort and risk. The MVP makes the core
+  journey work end to end, and a new product starts with a walking skeleton.
+- **Cross-cutting concerns** (auth, logging, errors, config, audit, performance, ...) are
+  decided once in `docs/sdd/cross-cutting.md`. Every spec lists the ones it touches. Each NFR it
+  must meet becomes a measured `AC-N` criterion, which a task measures and validation records.
 
 ## Profiles
 
@@ -91,6 +108,7 @@ project" notes in the stages.
    | `status` | Report the script output in at most 6 lines. Change nothing. |
    | `list` | Run with `--list`. Change nothing. |
    | `spec`, `tasks`, `implement`, `validate` | Run that stage. If the script says its prerequisites are unmet, name the unmet one and ask before going on. |
+   | `discover <product>` | Run Stage 0 (`stages/0-discovery.md`). If `discovery.md` already exists, the script's state decides what's next. |
    | `new <feature> [--timebox <dur>]` | Start a feature from scratch. If the script warns there is no repository or no commit, bootstrap first (`profiles/prototype.md`, Stage 0; ask before `git init`). With `--timebox`, use `Profile: prototype`, record `Timebox:` and `Started:` (the `Now` value from `--stamp`), and read `profiles/prototype.md`. Then run Stage 1. |
    | anything else | A feature name. Create the feature or resume it, then act as `next`. |
 
@@ -119,6 +137,9 @@ project" notes in the stages.
   feature back for re-approval (`spec / approval_stale`). With the SDD hooks installed, the
   approval must be in the user's own chat message: the hook logs it to `.sdd/approvals.jsonl`,
   and the script rejects a stamp with no matching entry (`approval_unlogged`).
+- **Discovery approval.** Same rules as the spec: `Status: approved` plus `Approved-Hash:`
+  (Discovery-Hash from `--stamp`), logged by the hook. No roadmap, ADR or spec starts while
+  it's unapproved (`spec / discovery_*`), and any edit to it needs approval again.
 - **Roadmap approval.** Same rules as the spec: `Status: approved` plus `Approved-Hash:`
   (Roadmap-Hash from `--stamp`), logged by the hook. New roadmap features wait for it
   (`spec / roadmap_draft`, `roadmap_approval_*`); any edit to the roadmap needs it again.

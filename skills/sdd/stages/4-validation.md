@@ -76,7 +76,12 @@ criterion and you saw it run.
 ## 5. Non-goals and constraints
 
 - Confirm that nothing listed under non-goals got built.
-- Confirm the quantified constraints hold. Measure them; don't eyeball them.
+- Confirm the quantified constraints hold. Measure them; don't eyeball them. Every `AC-N`
+  criterion is in the evidence matrix with the measured number and how it was measured
+  (`assess` warns about one that's missing). A target missed is a FAIL, like any criterion.
+- **Cross-cutting:** for each concern in the spec's `## Cross-cutting`, name the test or check
+  that shows the standard in `cross-cutting.md` holds (unauthenticated → 401, no personal data in
+  the logs, an audit row per change).
 - **Existing code:** every AC-R criterion is in the evidence matrix like any other criterion,
   with its pin named. Check each Hard rule in `project.md` against the diff, and list every
   file changed under a Protected path with the user's OK that allowed it.

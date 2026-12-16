@@ -39,6 +39,10 @@ Roadmap: <root>/roadmap.md lists features in priority order under `## Release: <
 New roadmap features wait for that approval; once the latest feature is done, the next roadmap feature
 becomes the default, and release progress is reported.
 
+Discovery: <root>/discovery.md is a new product's problem, users, value, NFRs and risks (stages/0-discovery.md).
+It is approved like a spec (Status, Approved-Hash = Discovery-Hash); while it exists and is not approved, no new
+feature (and no roadmap feature) starts.
+
 Decisions: <root>/adr/NNNN-<title>.md are architecture decision records (stack, data store, hosting, identity,
 integration style): options weighed, the decision, its consequences. The user accepts each one (Status: accepted,
 Approved-Hash = its hash from --stamp). A spec that cites `ADR-NNNN` cannot be planned or built until every ADR it
@@ -73,6 +77,11 @@ FIXES_RE = re.compile(r"^##\s+Fixes\b", re.IGNORECASE | re.MULTILINE)
 # `## Release: <name>` in tasks.md is a release cut-line: the phases above it (back to the previous cut-line)
 # form one increment that is validated and shipped before work goes on. In roadmap.md it groups features.
 RELEASE_RE = re.compile(r"^##\s+Release\b[:\s\-—]*(.*?)\s*$", re.IGNORECASE)
+CLARIFY_RE = re.compile(r"\[NEEDS CLARIFICATION", re.I)
+CROSS_FILE = "cross-cutting.md"  # <root>/cross-cutting.md: the standard per cross-cutting concern
+NFR_REF = re.compile(r"\bNFR-\d+\b")
+ACN_REF = re.compile(r"\bAC-N\d+\b")
+DISCOVERY_FILE = "discovery.md"  # <root>/discovery.md: problem, users, value, NFRs, risks (templates/discovery.md)
 ROADMAP_FILE = "roadmap.md"  # <root>/roadmap.md: features in priority order, grouped into releases
 ROADMAP_ITEM = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?\**`?([a-z0-9][a-z0-9._-]{0,63})`?\**\s*(?:[—–:-]+\s*(.*))?$")
 INCREMENT_SHIPPED = ("merged", "pr", "kept")
@@ -612,23 +621,103 @@ def parse_roadmap(root):
             rest = (im.group(2) or "").strip()
             dep = re.search(r"\((?:after|depends(?:\s+on)?)\s*:?\s*([^)]*)\)", rest, re.I)
             after = [x.strip().strip("`*") for x in dep.group(1).split(",")] if dep else []
-            cur["features"].append({"name": im.group(1), "summary": rest, "after": [a for a in after if a]})
+            sv = re.search(r"\(\s*serves\s*:?\s*([^)]*)\)", rest, re.I)
+            serves = re.findall(r"\b[JM]\d+\b", sv.group(1).upper()) if sv else []
+            cur["features"].append({"name": im.group(1), "summary": rest, "after": [a for a in after if a],
+                                    "serves": serves, "skeleton": bool(re.search(r"\(\s*skeleton\s*\)", rest, re.I))})
     return {"path": p.as_posix(), "status": field(text, "Status") or "draft", "hash": spec_hash(text),
             "approved_hash": field(text, "Approved-Hash"), "releases": releases}
 
 
-def roadmap_approval(rm):
-    """approved | draft | approval_unstamped | approval_stale | approval_unlogged (same rules as a spec)."""
-    if rm["status"] != "approved":
+def doc_approval(doc, kind):
+    """approved | draft | approval_unstamped | approval_stale | approval_unlogged (same rules as a spec) for a
+    root-level document (roadmap, discovery), whose approvals are logged under feature `_<kind>`."""
+    if doc["status"] != "approved":
         return "draft"
-    if rm["approved_hash"] is None:
+    if doc["approved_hash"] is None:
         return "approval_unstamped"
-    if rm["approved_hash"] != rm["hash"]:
+    if doc["approved_hash"] != doc["hash"]:
         return "approval_stale"
-    appr = load_approvals("_roadmap")
-    if appr is not None and ("roadmap", rm["hash"]) not in appr:
+    appr = load_approvals("_" + kind)
+    if appr is not None and (kind, doc["hash"]) not in appr:
         return "approval_unlogged"
     return "approved"
+
+
+def roadmap_approval(rm):
+    return doc_approval(rm, "roadmap")
+
+
+# ---------------------------------------------------------------- discovery
+def parse_discovery(root):
+    """<root>/discovery.md, or None when there is none."""
+    p = root / DISCOVERY_FILE
+    text = read(p)
+    if text is None:
+        return None
+    journeys, core = [], []
+    for line in (section(text, "User journeys") or "").splitlines():
+        m = re.match(r"^\s*[-*]\s+\**(J\d+)\**\s*(\(\s*core\s*\))?", line)
+        if m:
+            journeys.append(m.group(1))
+            if m.group(2):
+                core.append(m.group(1))
+    metrics = re.findall(r"^\s*[-*]\s+\**(M\d+)\**\s*:", text, re.M)
+    return {"path": p.as_posix(), "status": field(text, "Status") or "draft", "hash": spec_hash(text),
+            "approved_hash": field(text, "Approved-Hash"), "open": len(CLARIFY_RE.findall(text)),
+            "journeys": journeys, "core": core, "metrics": metrics}
+
+
+def derivation_warnings(root, rm, dc, new_product):
+    """How well a roadmap that is still being written derives from the problem: a walking skeleton first on a new
+    product, and with a discovery, every feature serving a journey or metric, and every one of those served."""
+    out = []
+    rels = rm["releases"]
+    feats = [f for r in rels for f in r["features"]]
+    if new_product and feats and not (rels[0]["features"] and rels[0]["features"][0]["skeleton"]):
+        out.append("A new product's first roadmap feature should be its walking skeleton, marked (skeleton): the "
+                   "thinnest deployable end-to-end path with the shared cross-cutting pieces (stages/1-spec-"
+                   "generation.md, 'Roadmap').")
+    if not dc:
+        return out
+    known = set(dc["journeys"]) | set(dc["metrics"])
+    bare = [f["name"] for f in feats if not f["serves"]]
+    if bare:
+        out.append("Roadmap features with no (serves: J…/M…) from discovery.md: %s. Name what each one serves, or "
+                   "move it to Not planned." % ", ".join(bare))
+    unknown = sorted({i for f in feats for i in f["serves"] if i not in known}, key=lambda x: (x[0], int(x[1:])))
+    if unknown:
+        out.append("Roadmap cites %s, which discovery.md does not define." % ", ".join(unknown))
+    served = {i for f in feats for i in f["serves"]}
+    missed = [i for i in dc["journeys"] + dc["metrics"] if i not in served]
+    if missed:
+        out.append("No roadmap feature serves %s from discovery.md. Add a feature, or tell the user it is left out."
+                   % ", ".join(missed))
+    mvp = {i for f in (rels[0]["features"] if rels else []) for i in f["serves"]}
+    gap = [j for j in dc["core"] if j not in mvp]
+    if gap:
+        out.append("The core journey %s is not served by any feature in the first release ('%s'): the MVP must make "
+                   "it work end to end." % (", ".join(gap), rels[0]["name"] if rels else "MVP"))
+    return out
+
+
+def discovery_approval(dc):
+    return doc_approval(dc, "discovery")
+
+
+DISCOVERY_GATE = {
+    "draft": "discovery.md is a draft. Finish it (stages/0-discovery.md), then show the user the problem, the chosen "
+             "direction, MVP scope, metrics, NFRs, top risks and rough cost, and ask them to approve it. Only the user "
+             "approves (Status: approved + Approved-Hash = Discovery-Hash from --stamp). No roadmap, ADR or spec "
+             "before that.",
+    "approval_unstamped": "discovery.md says approved but has no Approved-Hash. If the user explicitly approved THIS "
+                          "text, copy Discovery-Hash from --stamp into 'Approved-Hash:'. Otherwise set Status: draft "
+                          "and ask.",
+    "approval_stale": "discovery.md changed after it was approved. Set Status: draft, show the user what changed, and "
+                      "get explicit re-approval before starting new work.",
+    "approval_unlogged": "discovery.md's Approved-Hash matches, but .sdd/approvals.jsonl has no approval of it in the "
+                         "user's own words. Set Status: draft, show the user the discovery, and ask them to approve it.",
+}
 
 
 ROADMAP_GATE = {
@@ -644,6 +733,46 @@ ROADMAP_GATE = {
 
 
 def assess(root: Path, feature=None, roadmap=True):
+    """State of one feature. With roadmap=True, also the root-level documents: discovery.md gates every new
+    feature (and the roadmap) until the user approves it; then the roadmap rules (below) apply."""
+    r = _assess_roadmap(root, feature, roadmap)
+    if not roadmap:
+        return r
+    dc = parse_discovery(root)
+    rmp = r.get("roadmap")
+    if rmp and rmp["approval"] != "approved" and (dc is None or discovery_approval(dc) == "approved"):
+        r["warnings"] += derivation_warnings(root, parse_roadmap(root), dc,
+                                             not (r.get("project") or {}).get("existing_code"))
+    if dc is None:
+        if rmp and rmp["approval"] != "approved" and not (r.get("project") or {}).get("existing_code"):
+            r["warnings"].append("A new product's roadmap rests on a discovery (problem, users, value, NFRs, risks). "
+                                 "Unless the user already has one, run stages/0-discovery.md first.")
+        return r
+    approval = discovery_approval(dc)
+    r["discovery"] = {"path": dc["path"], "approval": approval, "open": dc["open"]}
+    r["hashes"]["discovery"] = dc["hash"]
+    starting = r["stage"] == "spec" and (r["status"] in ("missing", "no_feature") or
+                                         str(r["status"]).startswith("roadmap_"))
+    if approval != "approved":
+        if starting:
+            nxt = DISCOVERY_GATE[approval]
+            if dc["open"]:
+                nxt += " It still has %d [NEEDS CLARIFICATION] item(s): ask the user about them first." % dc["open"]
+            r.update(status="discovery_" + approval, gate="user approves discovery", next_action=nxt,
+                     read=["stages/0-discovery.md", dc["path"]])
+        else:
+            r["warnings"].append("discovery.md is %s. New features wait for the user's approval of it."
+                                 % approval.replace("_", " "))
+        return r
+    if dc["open"]:
+        r["warnings"].append("discovery.md is approved with %d [NEEDS CLARIFICATION] item(s) left open." % dc["open"])
+    if r["status"] == "no_feature" and not rmp:
+        r["next_action"] += (" discovery.md is approved: turn its scope into docs/sdd/roadmap.md (several features) "
+                             "or the first feature's spec, and its NFRs into ADRs (stages/1-spec-generation.md).")
+    return r
+
+
+def _assess_roadmap(root: Path, feature=None, roadmap=True):
     """State of one feature. With a roadmap (and roadmap=True): picks the next roadmap feature when none is named
     and the latest one is done, gates new features on the roadmap's approval, and reports release progress."""
     rm = parse_roadmap(root) if roadmap else None
@@ -743,6 +872,9 @@ def _assess(root: Path, feature):
                                        "approval_unlogged": "the approval log has no acceptance of it"}[a["state"]]))
     ctx = project_context(root)
     code = existing_code(root)
+    cross = root / CROSS_FILE
+    cross_t = read(cross)
+    texts = {}  # spec / tasks / validation text, once read: for the non-functional and cross-cutting checks
     impact = [False, False]  # [no Impact section, no ADRs on a new project]: set once spec.md is read; reported
     # while the spec is still being written
     out["project"] = {"context": ctx["path"] if ctx else None, "existing_code": bool(code),
@@ -771,6 +903,9 @@ def _assess(root: Path, feature):
             out["warnings"].append("The project has code now but no %s/%s. Write it while this feature is fresh "
                                    "(templates/project.md): the next feature lands in existing code and needs it."
                                    % (root.as_posix(), PROJECT_FILE))
+        if cross_t is not None and stage != "done":
+            out["read"].append(cross.as_posix())
+        out["warnings"].extend(nfr_warnings(stage))
         h = out["handoff"]
         if h:
             if h["to"] and h["to"] != stage and not (stage == "done" and h["to"] in ("done", "finish")):
@@ -808,6 +943,39 @@ def _assess(root: Path, feature):
                                                                                  tb["elapsed_min"]))
         return out
 
+    def nfr_warnings(stage):
+        """Non-functional criteria (AC-N) that the spec, plan or validation leaves out, and a missing or unfinished
+        cross-cutting.md where the product has one to follow."""
+        w, sp = [], texts.get("spec")
+        planned = bool(adrs or (root / ROADMAP_FILE).exists() or (root / DISCOVERY_FILE).exists())
+        if cross_t is None and planned and stage in ("spec", "tasks") and out["profile"] != "prototype":
+            w.append("No %s/%s: record how the product handles authentication, logging, errors, configuration, "
+                     "metrics and the other cross-cutting concerns (templates/cross-cutting.md), so features don't "
+                     "each invent their own." % (root.as_posix(), CROSS_FILE))
+        elif cross_t is not None and PLACEHOLDER_RE.search(cross_t) and stage in ("spec", "tasks"):
+            w.append("%s still has <placeholders>: fill in each concern or mark it n/a with the reason." % CROSS_FILE)
+        if not sp or out["profile"] == "prototype":
+            return w
+        acn = sorted(set(ACN_REF.findall(sp)), key=lambda x: int(x[4:]))
+        if stage == "spec":
+            if NFR_REF.search(sp) and not acn:
+                w.append("spec.md cites NFR ids but has no AC-N criteria: turn each NFR the feature must meet into a "
+                         "measurable 'AC-N1 (NFR-…): Given …, when …, then …, measured by …'.")
+            if cross_t is not None and not bullets(section(sp, "Cross-cutting")):
+                w.append("spec.md has no filled-in '## Cross-cutting' section: say which concerns in %s this "
+                         "feature touches and what it does for each." % CROSS_FILE)
+        elif stage in ("tasks", "implement") and texts.get("tasks") is not None:
+            miss = [a for a in acn if a not in texts["tasks"]]
+            if miss:
+                w.append("No task measures %s: each AC-N criterion needs a task whose Done when measures it." %
+                         ", ".join(miss))
+        elif stage in ("validate", "done") and texts.get("val") is not None:
+            miss = [a for a in acn if a not in texts["val"]]
+            if miss:
+                w.append("validation.md has no evidence for %s: measure each AC-N criterion and record the number."
+                         % ", ".join(miss))
+        return w
+
     unmapped = bool(code) and not ctx
     if not name:
         return finish("spec", "no_feature", "Ask the user what to build and pick a short kebab-case feature "
@@ -821,6 +989,7 @@ def _assess(root: Path, feature):
     out["artifacts"] = {n: t is not None for n, t in files.items()}
     spec, tasks, audit, ledger_t, val, hand = (files[n] for n in
         ("spec.md", "tasks.md", "audit.md", "progress.md", "validation.md", "handoff.md"))
+    texts.update(spec=spec, tasks=tasks, val=val)
     appr = load_approvals(name)
     out["approvals"]["enforced"] = appr is not None
 
@@ -1104,6 +1273,10 @@ def render_text(r):
                                      "; spec cites %s" % ", ".join(dec["cited"]) if dec.get("cited") else ""))
     for c in r.get("releases") or []:
         L.append("release : %s, %d/%d tasks (%s), %s" % (c["name"], c["done"], c["tasks"], c["file"], c["state"]))
+    dcp = r.get("discovery")
+    if dcp:
+        L.append("discover: %s (%s)%s" % (dcp["path"], dcp["approval"], ", %d open question(s)" % dcp["open"]
+                                          if dcp["open"] else ""))
     rmp = r.get("roadmap")
     if rmp:
         L.append("roadmap : %s (%s)" % (rmp["path"], rmp["approval"]))
@@ -1149,7 +1322,7 @@ def main(argv):
         return 0
     r = assess(root, a.feature)
     if a.stamp:
-        s = {"Roadmap-Hash": r["hashes"].get("roadmap"), "Spec-Hash": r["hashes"].get("spec"), "Tasks-Hash": r["hashes"].get("plan"),
+        s = {"Discovery-Hash": r["hashes"].get("discovery"), "Roadmap-Hash": r["hashes"].get("roadmap"), "Spec-Hash": r["hashes"].get("spec"), "Tasks-Hash": r["hashes"].get("plan"),
              "Tasks-State": r["hashes"].get("tasks_state"), "Commit": r["git"].get("head"),
              "Now": now().isoformat(timespec="minutes")}
         s.update(("%s-Hash" % a["id"], a["hash"]) for a in parse_adrs(root).values() if a["state"] != "accepted")

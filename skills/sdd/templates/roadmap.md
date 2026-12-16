@@ -8,12 +8,22 @@ Goal: <one sentence: the problem this solves and for whom>
 > approves this file (Status: approved + Approved-Hash from `assess-sdd-state.py --stamp`), and
 > any edit needs their re-approval.
 
+> Each feature names what it serves: `(serves: J1, M1)` with the journey and metric ids from
+> discovery.md. A new product's first feature is the walking skeleton, marked `(skeleton)`.
+
 ## Release: MVP
-- **<feature-name>** — <what a user can do once it ships>
-- **<feature-name>** — <…> (after: <feature-name>)
+- **walking-skeleton** — <the thinnest end-to-end path through J1: deployable, signed-in, logged,
+  health-checked, with the shared cross-cutting pieces> (skeleton) (serves: J1)
+- **<feature-name>** — <what a user can do once it ships> (serves: J1, M1) (after: walking-skeleton)
 
 ## Release: <v1.1>
-- **<feature-name>** — <…>
+- **<feature-name>** — <…> (serves: J2)
+
+## How the features were derived
+<Journey steps → capabilities → features, and the score that ordered them.>
+| Feature | Journey steps covered | Value (1–3) | Effort (S/M/L) | Risk (L/M/H) | Release |
+|---------|-----------------------|-------------|----------------|--------------|---------|
+| <feature-name> | <J1: steps 1–3> | <3> | <M> | <H: partner API> | <MVP> |
 
 ## Not planned
 <Ideas raised and deliberately left out, so they don't creep back in silently.>

@@ -15,6 +15,8 @@ Test command: <full suite, e.g. pytest -q>
 ## Global Constraints
 <Project-wide values copied verbatim from the spec, one per line. Every task brief includes these.>
 - <e.g. Python 3.11+, no new runtime dependencies>
+- <cross-cutting standards this feature touches, from cross-cutting.md, e.g. Logging: structured JSON
+  via app.log, request id on every line, no personal data>
 
 ## File Map
 | File | Responsibility | Task(s) |

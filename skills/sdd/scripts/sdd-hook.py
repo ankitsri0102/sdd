@@ -8,7 +8,7 @@ Code event names; agents/ADAPTERS maps the others.
 
   sdd-hook.py prompt    UserPromptSubmit  When the user's own message approves, log the current Spec-Hash
                                           (features in the spec stage), Tasks-Hash (audited plans),
-                                          Roadmap-Hash (a roadmap awaiting approval) or the hash of each
+                                          Discovery-Hash or Roadmap-Hash (one awaiting approval), or the hash of each
                                           ADR a spec cites that is not accepted yet to .sdd/approvals.jsonl.
                                           assess-sdd-state.py accepts only logged approvals once that file
                                           exists.
@@ -243,11 +243,12 @@ class Repo:
                     lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"),
                                              "feature": s["feature"], "kind": kind, "hash": h, "baseline": True,
                                              "prompt": "(approved before the SDD hooks were installed)"}))
-        rm = A.parse_roadmap(self.root) if self.root.is_dir() else None
-        if rm and rm["status"] == "approved" and rm["approved_hash"] == rm["hash"]:
-            lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_roadmap",
-                                     "kind": "roadmap", "hash": rm["hash"], "baseline": True,
-                                     "prompt": "(approved before the SDD hooks were installed)"}))
+        for kind, doc in (("roadmap", A.parse_roadmap(self.root) if self.root.is_dir() else None),
+                          ("discovery", A.parse_discovery(self.root) if self.root.is_dir() else None)):
+            if doc and doc["status"] == "approved" and doc["approved_hash"] == doc["hash"]:
+                lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"),
+                                         "feature": "_" + kind, "kind": kind, "hash": doc["hash"], "baseline": True,
+                                         "prompt": "(approved before the SDD hooks were installed)"}))
         for a in (A.parse_adrs(self.root) if self.root.is_dir() else {}).values():
             if a["state"] == "approval_unlogged" or a["state"] == "accepted":
                 lines.append(json.dumps({"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_adr",
@@ -305,13 +306,14 @@ def on_prompt(repo, data):
                 with approvals_path().open("a", encoding="utf-8") as f:
                     f.write(json.dumps(entry) + "\n")
                 logged.append("decision %s (%s-Hash %s)" % (a, a, x["hash"]))
-    rm = A.parse_roadmap(repo.root)
-    if rm and A.roadmap_approval(rm) != "approved" and str(A.assess(repo.root, None)["status"]).startswith("roadmap_"):
-        entry = {"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_roadmap", "kind": "roadmap",
-                 "hash": rm["hash"], "session": data.get("session_id"), "prompt": prompt[:300]}
-        with approvals_path().open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
-        logged.append("roadmap (Roadmap-Hash %s)" % rm["hash"])
+    status = str(A.assess(repo.root, None)["status"])
+    for kind, doc in (("roadmap", A.parse_roadmap(repo.root)), ("discovery", A.parse_discovery(repo.root))):
+        if doc and A.doc_approval(doc, kind) != "approved" and status.startswith(kind + "_"):
+            entry = {"time": dt.datetime.now().isoformat(timespec="seconds"), "feature": "_" + kind, "kind": kind,
+                     "hash": doc["hash"], "session": data.get("session_id"), "prompt": prompt[:300]}
+            with approvals_path().open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+            logged.append("%s (%s-Hash %s)" % (kind, kind.capitalize(), doc["hash"]))
     if logged:
         OUT.context("SDD hook: recorded the user's approval of the %s in .sdd/approvals.jsonl. If the user meant to "
               "approve, stamp it as the stage describes; otherwise ignore this." % "; ".join(logged))
@@ -391,6 +393,11 @@ def guard_code(repo, rel, data):
     active = repo.active()
     if not active:
         if repo.sdd_run(data):
+            dc = A.parse_discovery(repo.root)
+            if dc and A.discovery_approval(dc) != "approved":
+                return decide("deny", "discovery is not approved yet, so nothing is built in the repository. A "
+                                      "feasibility spike goes in a scratch directory outside it "
+                                      "(stages/0-discovery.md, step 6).")
             return decide("deny", "this session is an /sdd run and no feature has an approved plan yet. Write a "
                                   "short spec under %s/<feature>/ with stated defaults and ask the user for a "
                                   "one-word approval. Only the user can leave the workflow (by saying so)."

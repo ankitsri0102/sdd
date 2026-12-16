@@ -37,6 +37,9 @@ Reading and exploring the code are fine and expected.
   config key you expect to change. Check the public API, other services, jobs and reports. Read
   the tests around the area; untested behavior that callers rely on becomes an AC-R criterion.
   `project.md`'s Protected paths and Hard rules are constraints on every approach you propose.
+- **New product from a problem statement:** run `stages/0-discovery.md` first. Once
+  `docs/sdd/discovery.md` is approved, it's your grounding: read it, and cite its goals and NFR
+  ids in the spec instead of asking again.
 - **New project (no code yet):** ground yourself in the problem instead. Establish who the users
   are and what job they're doing, the core workflow, the data, the systems it must talk to, and
   the organisational constraints (identity, compliance, audit, hosting). If there is no git
@@ -72,25 +75,43 @@ sections the feature touches.
 |------|--------|------------|
 | Small | One component, obvious behavior, under a day | Short spec: Problem, 1–2 stories, FRs, acceptance criteria |
 | Medium | Several components, some design choices | The full template |
-| Large | Several independent subsystems, or a whole product from a problem statement | **Write a roadmap first** (below), then one `/sdd` cycle per feature on it |
+| Large | Several independent subsystems, or a whole product from a problem statement | A new product: **discovery first** (`stages/0-discovery.md`). Then **write a roadmap** (below), then one `/sdd` cycle per feature on it |
 
 ### Roadmap (large work, once)
 
 When the request is bigger than one feature, don't write one giant spec. Write
 `docs/sdd/roadmap.md` from `templates/roadmap.md`:
 
-1. Split the work into features that each deliver something a user can see or use and can be
-   built, tested and shipped on its own. Name each in kebab-case; that name becomes its folder.
-2. Order them by priority and group them under `## Release: <name>` headings. The first release
-   is the **MVP**: the smallest set of features that solves the core problem end to end. Put
-   everything else in later releases.
-3. Mark real ordering constraints with `(after: other-feature)`. Keep them few; most features
+1. **Derive the features from the journeys**, not from a list of screens or components:
+   1. Take the user journeys (`J1`, `J2`, … from `discovery.md`; without a discovery, write
+      them with the user first: who does what, step by step, to reach which outcome).
+   2. Under each journey step, list the capabilities the product needs for that step.
+   3. Cut **vertical slices**: a feature is a set of capabilities that a user can see or use, and
+      that can be built, tested and shipped on its own through every layer. "Database layer"
+      or "all the APIs" is not a feature. Name each in kebab-case; that name becomes its folder.
+   4. Note what each feature serves: `(serves: J1, M1)`. With a discovery, every feature serves
+      a journey or a metric, and every journey and metric is served by some feature or is
+      explicitly left out. `assess` warns about gaps while the roadmap is a draft.
+2. **Score and order them.** For each feature: value (1–3: how much of the core journey or a
+   metric it moves), effort (S/M/L), and risk (L/M/H: unknowns, external dependencies). Record
+   the scores in the roadmap's "How the features were derived" table. The first release is the
+   **MVP**: the smallest set of features that makes the `(core)` journey work end to end. Within
+   a release, pull high-risk features forward, so surprises come early, then go by value over
+   effort. With a discovery, its MVP scope is the first release, its later scope the next ones,
+   and its "Not now" the "Not planned" list.
+3. **New product: start with a walking skeleton.** The first MVP feature, marked `(skeleton)`, is
+   the thinnest end-to-end path through the core journey: deployable through the pipeline to a
+   real environment, with sign-in, configuration, logging, error handling and a health check
+   built as the shared pieces `cross-cutting.md` names. It proves the architecture before
+   features pile onto it; every other feature comes `(after: walking-skeleton)`.
+4. Mark real ordering constraints with `(after: other-feature)`. Keep them few; most features
    should only depend on the MVP.
-4. Show the user the releases and features in order and ask them to approve it, the same way as
+5. Show the user the releases and features in order, with what each one serves and its score, and ask them to approve it, the same way as
    a spec: `Status: approved` plus `Approved-Hash:` (Roadmap-Hash from `--stamp`). Only the user
    approves. `assess` holds new roadmap features until then, and again after any edit.
 
-On a new project, record the architecture decisions (below) before the first feature's spec.
+On a new project, record the architecture decisions (below), then the cross-cutting concerns
+(below), before the first feature's spec.
 
 Then run Stage 1 for the first feature. When a feature is done, `assess` moves to the next one
 on the roadmap by itself and tells you when a whole release is complete. The roadmap is the
@@ -115,7 +136,7 @@ message is not a record: the next session, and the next feature, read the ADR.
   `project.md` and treat accepted ones as Hard rules. New decisions go in `docs/sdd/adr/`.
 
 **How:**
-1. Ground the drivers first: the NFRs and constraints (load, latency, availability, compliance,
+1. Ground the drivers first (with a discovery, cite its NFR ids, constraints and risks): the NFRs and constraints (load, latency, availability, compliance,
    data residency, budget), and the organisation's facts (what the team knows, what ops can run,
    approved vendors and licences). Ask the user for the ones you can't find; one question each.
 2. Give at least two real options per decision, each judged against the same drivers, with your
@@ -134,6 +155,26 @@ the specs that cite the old one; those are spec changes the user re-approves.
 
 **Prototype profile:** the `Stack:` and `Architecture:` lines are enough; write ADRs when the
 prototype graduates.
+
+### Cross-cutting concerns (once per product)
+
+Authentication, authorisation, input validation, error handling, logging, metrics and tracing,
+health checks, configuration and secrets, audit trail, data privacy and retention, performance,
+resilience, API and data compatibility, accessibility, internationalisation, CI and
+environments, testing levels: every feature touches some of these. Decided per feature, they come
+out different each time. Write `docs/sdd/cross-cutting.md` from `templates/cross-cutting.md`:
+
+- **New product:** after the ADRs. For each concern, the standard every feature follows, the
+  shared piece that implements it (built by the walking skeleton), how it is checked (a test,
+  a CI step, a review rule), and its source (an ADR, an NFR id, a regulation). A concern that
+  doesn't apply says `n/a — <why>`. Show it to the user with the ADRs; the hard-to-reverse
+  choices inside it (the identity provider, the tracing stack) are ADRs themselves.
+- **Existing code:** when you map the project, or the first time a roadmap or ADR appears, write
+  it from the code: how each concern is handled today, and where. Don't invent standards the
+  code doesn't follow; mark a gap `gap — <what is missing>` and tell the user.
+
+Later features follow it. Changing a standard is a change to this file the user agrees to; if it
+is hard to reverse, it gets an ADR. `assess` adds the file to every stage's reading list.
 
 ## 3. Clarify
 
@@ -177,6 +218,14 @@ protocol or cross-cutting pattern), write it up as an ADR for the user to accept
   Each "must not break" item gets a regression criterion, `AC-R1: Given …, when …, then <today's
   result, unchanged>`. Stage 2 pins each one with a characterization test before the code moves.
   assess warns while the section is missing.
+- **Non-functional criteria.** For each NFR this feature must meet (from `discovery.md`, an ADR
+  or a Constraint), write a measurable criterion under `## Non-functional criteria`:
+  `AC-N1 (NFR-02): Given 50 rps for 5 minutes, when listing orders, then p95 < 200 ms, measured
+  by <command>`. Stage 2 gives each one a task that measures it; Stage 4 records the number. A
+  quantified Constraint with no AC-N is a target nobody checks.
+- **Cross-cutting.** If `docs/sdd/cross-cutting.md` exists, list under `## Cross-cutting` each
+  concern the feature touches and what it does for it (a new endpoint: authentication,
+  authorisation, validation, logging, metrics, audit). A deviation from the standard says why.
 - **Mark every unknown `[NEEDS CLARIFICATION: question]`.** Do not invent answers.
 - Leave the status as `Status: draft`.
 
@@ -186,6 +235,8 @@ protocol or cross-cutting pattern), write it up as an ADR for the user to accept
 - [ ] No placeholders: no "TBD", no "etc.", no "handle errors appropriately".
 - [ ] Edge cases named: empty input, invalid input, concurrency, failure of dependencies, limits.
 - [ ] Non-goals listed. Constraints (performance, security, compatibility) are quantified.
+- [ ] Every NFR the feature must meet is an AC-N criterion with how it is measured.
+- [ ] `## Cross-cutting` names every concern the feature touches, and follows `cross-cutting.md`.
 - [ ] Existing code: `## Impact` names the callers and consumers you found, and every "must not
   break" item has an AC-R criterion. No approach breaks a Hard rule in `project.md`.
 - [ ] The spec is proportionate: a 3-line change does not get a 3-page spec.

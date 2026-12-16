@@ -35,6 +35,16 @@ permission to break it.
    and flag any change under a Protected path. A broken Hard rule is **Critical**. Check that
    each spec `## Impact` consumer still works with the change.
 
+9. **Cross-cutting.** Read `docs/sdd/cross-cutting.md` if it exists. For each concern the change
+   touches, check the diff follows the standard and uses the shared piece: authentication and
+   authorisation on every new entry point, validation at the boundary, the project's error
+   format, structured logs with no secrets or personal data, metrics and health, configuration
+   from the config module, an audit record where required, timeouts on outbound calls,
+   accessibility on new UI. A missing auth or authorisation check, or secrets or personal data
+   in logs, is **Critical**; another deviation with no reason in the spec is **Important**.
+10. **Non-functional criteria.** Each `AC-N` has a measurement that ran, with a number that
+   meets the target. A claim with no number is **Important**.
+
 ## Output (no preamble)
 
 ```
