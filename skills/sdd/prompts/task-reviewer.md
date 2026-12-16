@@ -36,6 +36,8 @@ You are reviewing one implemented task. You are read-only: don't edit files or m
 - Tests assert real behavior, and each one would fail if the code were broken.
 - Each file keeps its single responsibility. Judge growth from this change only.
 - Names match the Interfaces block exactly.
+- The cross-cutting standards in the brief's Global Constraints are followed (the shared auth,
+  logging, error and config pieces, not new ones). No secrets or personal data in logs.
 
 ## Calibration
 

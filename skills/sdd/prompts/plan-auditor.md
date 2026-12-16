@@ -45,7 +45,13 @@ interfaces the plan assumes actually exist.
     line must work and be demonstrable without anything below it. A task above the line that
     consumes an interface produced below it is **Critical**. Check that the stories above the
     first line are the spec's P1 (MVP) stories; anything else is **Important**.
-13. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
+13. **Non-functional and cross-cutting.** Every `AC-N` criterion in the spec has a task whose
+    **Done when** measures it against its target; a missing one is **Critical**. Read
+    `docs/sdd/cross-cutting.md` if it exists: a plan that builds its own version of a shared
+    piece (its own auth check, logger, config loader, error format), or a concern from the
+    spec's `## Cross-cutting` with no task that tests it, is **Important**. The standards the
+    feature touches should be in `## Global Constraints`.
+14. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
     it separately. The plan can't fix that.
 
 ## Severity

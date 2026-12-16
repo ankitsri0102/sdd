@@ -138,7 +138,7 @@ Always start with `python3 %s/scripts/assess-sdd-state.py --format text`, read o
 lists, run one stage, write the handoff, and stop at gates.
 
 Non-negotiables: assess state with the script, never from memory. Only the user approves specs,
-plans, ADRs and the roadmap. No production code without a failing test recorded by
+discovery, plans, ADRs and the roadmap. No production code without a failing test recorded by
 `sdd-task.py red`. Only `sdd-task.py done` checks a task box. Never edit `spec.md` during
 implementation. No claim of done or passing without fresh command output.
 

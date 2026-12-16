@@ -1230,8 +1230,8 @@ Goal: sell things online
 """
 
 
-class Roadmap(FlowBase):
-    """docs/sdd/roadmap.md: features in priority order, grouped into releases, approved by the user."""
+class RootDocs(FlowBase):
+    """An empty docs/sdd/ plus helpers for the root-level documents (roadmap.md, discovery.md)."""
 
     def setUp(self):
         super().setUp()
@@ -1267,6 +1267,10 @@ class Roadmap(FlowBase):
                                          "Integration: merged\n" % (sh, st["Tasks-State"], st["Commit"]))
         self.commit("%s validated" % name)
         self.assertEqual(self.assess("--feature", name)["status"], "done")
+
+
+class Roadmap(RootDocs):
+    """docs/sdd/roadmap.md: features in priority order, grouped into releases, approved by the user."""
 
     def test_a_draft_roadmap_gates_new_features(self):
         self.roadmap(approve=False)
@@ -1329,6 +1333,184 @@ class Roadmap(FlowBase):
         self.assertIn("roadmap (Roadmap-Hash", say("Approved, go ahead"))
         self.roadmap()
         self.assertStage("spec", "missing")
+
+
+DISCOVERY = """# Discovery: shop
+Status: draft
+
+## Problem and evidence
+Small shops lose orders on the phone (40 a week, from the order book).
+
+## Non-functional requirements
+- NFR-01 Load: 50 orders an hour at peak.
+"""
+
+
+class Discovery(RootDocs):
+    """docs/sdd/discovery.md: a new product's problem, value, NFRs and risks, approved before any feature."""
+
+    def discovery(self, text=DISCOVERY, approve=True):
+        (self.sdd / "discovery.md").write_text(text)
+        if approve:
+            h = self.assess("--stamp")["Discovery-Hash"]
+            (self.sdd / "discovery.md").write_text(text.replace("Status: draft", "Status: approved\nApproved-Hash: %s" % h))
+
+    def hook(self, event, payload):
+        data = dict({"cwd": str(self.tmp), "session_id": "s1"}, **payload)
+        r = subprocess.run([sys.executable, str(HOOK), event], cwd=self.tmp, input=json.dumps(data),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("internal error", r.stderr)
+        return r.stdout
+
+    def test_a_draft_discovery_gates_new_work(self):
+        self.discovery(DISCOVERY + "\n## Open questions\n- [NEEDS CLARIFICATION: who pays?]\n", approve=False)
+        s = self.assertStage("spec", "discovery_draft")
+        self.assertEqual(s["gate"], "user approves discovery")
+        self.assertEqual(s["read"], ["stages/0-discovery.md", "docs/sdd/discovery.md"])
+        self.assertIn("1 [NEEDS CLARIFICATION] item(s)", s["next_action"])
+        self.assertIn("discover: docs/sdd/discovery.md (draft), 1 open question(s)",
+                      self.run_py(ASSESS, "--format", "text").stdout)
+        (self.sdd / "discovery.md").write_text(DISCOVERY.replace("Status: draft", "Status: approved"))
+        self.assertStage("spec", "discovery_approval_unstamped")
+        self.discovery()
+        s = self.assertStage("spec", "no_feature")
+        self.assertIn("discovery.md is approved", s["next_action"])
+        (self.sdd / "discovery.md").write_text((self.sdd / "discovery.md").read_text() + "- NFR-02 Latency: 1 s\n")
+        self.assertStage("spec", "discovery_approval_stale")
+
+    def test_the_roadmap_waits_for_the_discovery(self):
+        self.discovery(approve=False)
+        self.roadmap()  # even an approved roadmap does not start features before the discovery is approved
+        self.assertStage("spec", "discovery_draft")
+        self.roadmap(approve=False)
+        self.assertStage("spec", "discovery_draft")  # discovery first, then the roadmap
+        self.discovery()
+        self.assertStage("spec", "roadmap_draft")
+        self.roadmap()
+        s = self.assertStage("spec", "missing")
+        self.assertEqual(s["feature"], "cart")
+        self.assertEqual(self.assess("--stamp")["Discovery-Hash"], s["hashes"]["discovery"])
+
+    def test_work_in_flight_only_warns_when_the_discovery_changes(self):
+        self.discovery()
+        self.roadmap()
+        (self.sdd / "cart").mkdir()
+        (self.sdd / "cart" / "spec.md").write_text("# Spec\nStatus: draft\n- FR-001: cart\n")
+        (self.sdd / "discovery.md").write_text((self.sdd / "discovery.md").read_text() + "- NFR-02 Latency: 1 s\n")
+        s = self.assess("--feature", "cart")
+        self.assertNotIn("discovery_", s["status"])
+        self.assertTrue(any("discovery.md is approval stale" in w for w in s["warnings"]), s["warnings"])
+
+    def test_a_new_products_roadmap_without_a_discovery_warns(self):
+        self.roadmap(approve=False)
+        warn = "A new product's roadmap rests on a discovery"
+        self.assertTrue(any(warn in w for w in self.state()["warnings"]))
+        (self.tmp / "app.py").write_text("x = 1\n")
+        self.commit("existing code")
+        self.assertFalse(any(warn in w for w in self.state()["warnings"]))
+
+    def test_discovery_approval_is_logged_and_spikes_stay_outside_the_repo(self):
+        say = lambda p: self.hook("prompt", {"prompt": p})
+        say("/sdd discover shop")  # creates the approval log and marks an /sdd run
+        self.discovery()  # the agent stamped it by itself
+        self.assertStage("spec", "discovery_approval_unlogged")
+        (self.sdd / "discovery.md").write_text(DISCOVERY)
+        out = self.hook("pretool", {"tool_name": "Write", "tool_input": {
+            "file_path": str(self.tmp / "spike.py"), "content": "x = 1\n"}})
+        self.assertIn("feasibility spike goes in a scratch directory outside it", out)
+        scratch = Path(tempfile.mkdtemp(prefix="sdd-spike-"))
+        self.addCleanup(shutil.rmtree, scratch, True)
+        self.assertEqual(self.hook("pretool", {"tool_name": "Write", "tool_input": {
+            "file_path": str(scratch / "spike.py"), "content": "x = 1\n"}}).strip(), "")
+        self.assertIn("discovery (Discovery-Hash", say("Approved, go ahead"))
+        self.discovery()
+        self.assertStage("spec", "no_feature")
+
+    def test_an_approved_discovery_carries_over_when_hooks_are_installed(self):
+        self.discovery()
+        self.hook("prompt", {"prompt": "hello"})  # first hook run: carries existing approvals over
+        self.assertStage("spec", "no_feature")
+
+
+class FeatureDerivation(RootDocs):
+    """A draft roadmap is checked against the discovery's journeys and metrics, and starts with a walking skeleton."""
+
+    JOURNEYS = DISCOVERY + "\n## User journeys\n- J1 (core): buyer orders: browse → cart → pay\n- J2: owner sees sales\n" \
+                           "\n## Value and success metrics\n- M1: phone orders from 40 to 10 a week\n"
+
+    def warnings(self):
+        return "\n".join(self.state()["warnings"])
+
+    def test_gaps_between_the_roadmap_and_the_discovery_are_named(self):
+        Discovery.discovery(self, self.JOURNEYS)
+        self.roadmap("# Roadmap: shop\nStatus: draft\n## Release: MVP\n- **report** — Sales. (serves: J2, J9)\n"
+                     "- **misc** — Odds and ends.\n## Release: v1.1\n- **cart** — Buy. (serves: J1)\n", approve=False)
+        w = self.warnings()
+        self.assertIn("first roadmap feature should be its walking skeleton", w)
+        self.assertIn("no (serves: J…/M…) from discovery.md: misc", w)
+        self.assertIn("Roadmap cites J9, which discovery.md does not define", w)
+        self.assertIn("No roadmap feature serves M1", w)
+        self.assertIn("The core journey J1 is not served by any feature in the first release ('MVP')", w)
+        good = ("# Roadmap: shop\nStatus: draft\n## Release: MVP\n"
+                "- **walking-skeleton** — Browse to pay, thinly. (skeleton) (serves: J1)\n"
+                "- **cart** — Buy. (serves: J1, M1) (after: walking-skeleton)\n"
+                "## Release: v1.1\n- **report** — Sales. (serves: J2)\n")
+        self.roadmap(good, approve=False)
+        self.assertNotIn("roadmap", self.warnings().lower())
+        rm = self.state()["roadmap"]["releases"][0]["features"]
+        self.assertEqual([f["name"] for f in rm], ["walking-skeleton", "cart"])
+
+    def test_existing_code_needs_no_skeleton_and_approved_roadmaps_stay_quiet(self):
+        self.roadmap(ROADMAP, approve=False)
+        self.assertIn("walking skeleton", self.warnings())
+        self.roadmap(ROADMAP)
+        self.assertNotIn("walking skeleton", self.warnings())
+        self.roadmap(ROADMAP, approve=False)
+        (self.tmp / "app.py").write_text("x = 1\n")
+        self.commit("existing code")
+        self.assertNotIn("walking skeleton", self.warnings())
+
+
+CROSS = """# Cross-cutting concerns: shop
+
+| Concern | Standard | Shared piece | How it is checked | Source |
+|---------|----------|--------------|-------------------|--------|
+| Authentication | OIDC; every endpoint but /health | src/auth.py | test: no token → 401 | ADR-0001 |
+| Logging | JSON, request id, no personal data | src/log.py | log assertion test | |
+"""
+
+
+class CrossCutting(FlowBase):
+    """docs/sdd/cross-cutting.md, and non-functional criteria (AC-N) carried from spec to plan."""
+
+    def warnings(self):
+        return "\n".join(self.state()["warnings"])
+
+    def test_a_planned_product_is_asked_for_its_cross_cutting_standards(self):
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")
+        self.assertNotIn("cross-cutting", self.warnings())  # a lone feature: no nagging
+        (self.tmp / "docs" / "sdd" / "adr").mkdir()
+        (self.tmp / "docs" / "sdd" / "adr" / "0001-oidc.md").write_text("# ADR-0001: OIDC\nStatus: proposed\n")
+        self.assertIn("No docs/sdd/cross-cutting.md", self.warnings())
+        cross = self.tmp / "docs" / "sdd" / "cross-cutting.md"
+        cross.write_text(CROSS + "| Audit | <who did what> | <…> | <…> | |\n")
+        self.assertIn("cross-cutting.md still has <placeholders>", self.warnings())
+        cross.write_text(CROSS)
+        s = self.state()
+        self.assertIn("docs/sdd/cross-cutting.md", s["read"])
+        self.assertIn("no filled-in '## Cross-cutting' section", "\n".join(s["warnings"]))
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n## Cross-cutting\n- Authentication: login\n")
+        self.assertNotIn("Cross-cutting' section", self.warnings())
+
+    def test_nfrs_become_measured_criteria_that_the_plan_covers(self):
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n## Constraints\n- p95 < 200 ms (NFR-02)\n")
+        self.assertIn("cites NFR ids but has no AC-N criteria", self.warnings())
+        extra = "## Non-functional criteria\n- AC-N1 (NFR-02): Given 50 rps, when listing, then p95 < 200 ms.\n"
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n" + extra)
+        self.assertNotIn("AC-N", self.warnings())
+        self.approved_plan(spec_extra=extra)
+        self.assertIn("No task measures AC-N1", self.warnings())
 
 
 ADR = """# ADR-{n}: {title}

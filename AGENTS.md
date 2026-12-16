@@ -42,9 +42,17 @@ When the user asks to "run sdd" or types `/sdd …`:
 - In existing code: map the project into `docs/sdd/project.md` once; record the test baseline
   with `sdd-task.py baseline` before the first task; pin current behavior with `sdd-task.py pin`
   before changing it. Protected paths and Hard rules are the user's.
+- A new product starts with a discovery, `docs/sdd/discovery.md` (`stages/0-discovery.md`): problem
+  and evidence, users, value and metrics, alternatives, NFRs with numbers, security, risks, spikes
+  (outside the repository), rough cost. Only the user approves it; no roadmap, ADR or spec before.
 - Large work starts with `docs/sdd/roadmap.md` (features by priority, MVP release first); only the
   user approves it. A `## Release:` cut-line in `tasks.md` means the increment above it is
   validated and shipped before any phase below it starts.
+- Roadmap features are vertical slices derived from the user journeys, each marked
+  `(serves: J…/M…)`. The MVP makes the core journey work end to end, and a new product's first
+  feature is a walking skeleton.
+- Cross-cutting concerns follow `docs/sdd/cross-cutting.md`. Every NFR a feature must meet is a
+  measured `AC-N` criterion with a task that measures it and evidence in validation.
 - Hard-to-reverse choices (stack, data store, hosting, identity, integration style) are ADRs in
   `docs/sdd/adr/`, written before a new project's first spec; only the user accepts them, and
   an accepted ADR is superseded, never edited.

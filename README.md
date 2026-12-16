@@ -17,6 +17,7 @@ techniques into one orchestrated, four-stage, resumable cycle:
 - a ledger plus rulings
 
 ```
+(0 DISCOVERY, new products) ──▶
 1 SPEC GENERATION ──▶ 2 TASK LIST & AUDIT ──▶ 3 IMPLEMENTATION ──▶ 4 VALIDATION ──▶ done
   brainstorm, spec      plan, fresh audit       per phase, TDD,      gates, review,
   [GATE: approve]       [GATE: approve+mode]    ledger, reviews      evidence matrix
@@ -51,14 +52,14 @@ techniques into one orchestrated, four-stage, resumable cycle:
 hooks/hooks.json                 guardrail hooks (installed with the plugin)
 skills/sdd/
 ├── SKILL.md                     orchestrator (/sdd): assess → route → one stage → handoff
-├── stages/                      1-spec-generation · 2-task-list-and-audit · 3-implementation · 4-validation
+├── stages/                      0-discovery · 1-spec-generation · 2-task-list-and-audit · 3-implementation · 4-validation
 ├── disciplines/                 test-driven-development · systematic-debugging ·
 │                                verification-before-completion · receiving-review ·
 │                                workspace-isolation · finishing-the-branch
 ├── protocols/                   handoff · ledger-and-rulings (incl. stop conditions)
 ├── profiles/                    prototype (time-boxed, greenfield: idea → working prototype)
-├── prompts/                     spec-reviewer · plan-auditor · implementer · task-reviewer · final-reviewer
-├── templates/                   roadmap · adr · project · spec · tasks · audit · validation · handoff
+├── prompts/                     discovery-reviewer · spec-reviewer · plan-auditor · implementer · task-reviewer · final-reviewer
+├── templates/                   discovery · roadmap · adr · cross-cutting · project · spec · tasks · audit · validation · handoff
 └── scripts/
     ├── assess-sdd-state.py      read-only state machine (the source of truth)
     ├── sdd-task.py              start / red / done / review / ruling / defer / descope,
@@ -79,7 +80,9 @@ AGENTS.md                        how non-Claude agents run the same workflow
 
 ```
 docs/sdd/project.md            committed: project context (existing code), shared by every feature
+docs/sdd/discovery.md          committed: problem, users, value, NFRs, risks, spikes (new products)
 docs/sdd/roadmap.md            committed: features in priority order, grouped into releases (large work)
+docs/sdd/cross-cutting.md      committed: the standard per cross-cutting concern (auth, logging, errors, ...)
 docs/sdd/adr/NNNN-<title>.md   committed: architecture decisions (stack, data, hosting, identity, ...)
 docs/sdd/<feature>/            committed: the durable record
   spec.md  tasks.md  audit.md  progress.md  validation.md  handoff.md
@@ -221,6 +224,29 @@ SDD treats that as a first-class case:
   write `docs/sdd/project.md` while the choices are fresh, because the next feature lands in
   existing code. Writing it doesn't make the finished feature's validation stale.
 
+## Discovery (new products)
+
+A new product doesn't go straight from a problem statement to a feature list. `/sdd discover
+<product>` runs Stage 0 (`stages/0-discovery.md`) and writes `docs/sdd/discovery.md`:
+
+- **Business:** the problem and its evidence, how people cope today, users and stakeholders (who
+  uses, decides, operates, pays), value and success metrics with baseline and target, a
+  guardrail metric, alternatives (do nothing, buy, build), and rough build and run cost.
+- **Brainstorm:** the problem is challenged first ("what should be true once it exists?"). Then
+  2–3 genuinely different directions (who it serves first, what it does, build vs buy), one
+  picked, and the scope split into MVP, later, and not now.
+- **Technical:** NFRs with numbers and ids (load, latency, availability, data, security), privacy
+  and compliance, top threats, core data and the systems it talks to, team and ops constraints,
+  risks and assumptions.
+- **Feasibility spikes:** time-boxed throwaway code, outside the repository, for unknowns that
+  would change the plan. Only the result, with its evidence, comes back.
+
+Questions come in themed batches of up to five, each with a proposed default, instead of one at a
+time. A fresh reviewer challenges the result as a sponsor and an architect would. You approve it
+like a spec (hash-stamped, logged by the hook). Until then, `assess` starts nothing
+(`spec / discovery_*`). After that, the MVP scope becomes the roadmap's first release, and the
+NFR ids become the ADRs' drivers and the specs' constraints. Single features and fixes skip it.
+
 ## MVPs and releases
 
 SDD ships value in slices, at two levels:
@@ -238,6 +264,22 @@ SDD ships value in slices, at two levels:
   then runs its own cycle. When one is done, `assess` moves to the next feature on the roadmap.
   It tells you when a release is complete, and warns when work starts out of order or off the
   roadmap.
+
+**How the features are found.** The roadmap is derived, not brainstormed as a list of screens.
+Discovery writes the user journeys (`J1 (core): buyer orders: browse → cart → pay`) and the
+success metrics (`M1`). Each journey step gets the capabilities it needs, and those are cut into
+vertical slices: features a user can see and use, buildable through every layer on their own.
+Each feature says what it serves (`(serves: J1, M1)`) and is scored for value, effort and risk.
+The MVP is the smallest set that makes the core journey work end to end, with risky features
+pulled forward. A new product's first feature is a **walking skeleton** `(skeleton)`: the
+thinnest deployable path through the core journey, with sign-in, config, logging, errors and
+health built as the shared pieces. While the roadmap is a draft, `assess` warns about:
+
+- a missing skeleton;
+- a feature that serves nothing;
+- an id that discovery doesn't define;
+- a journey or metric no feature serves;
+- a core journey the MVP doesn't cover.
 
 A finished feature stays done when later features change the code it validated. Once you've
 picked how it ships, it's closed.
@@ -258,6 +300,40 @@ brings in a new data store, framework or service without one; the final reviewer
 the same way. Later features add ADRs when they make a new choice of that kind. To change your
 mind, write a new ADR that supersedes the old one. In existing code, the decisions already made
 are mapped into `project.md`, and existing ADRs elsewhere in the repo are linked from there.
+
+## Cross-cutting concerns
+
+Every feature touches some of these:
+
+- authentication and authorisation;
+- validation, error handling and logging;
+- metrics and tracing, and health checks;
+- configuration and secrets;
+- the audit trail, and data privacy and retention;
+- performance, resilience, and compatibility;
+- accessibility and internationalisation;
+- CI and environments, and testing levels.
+
+`docs/sdd/cross-cutting.md` (`templates/cross-cutting.md`) decides each one once. A row per
+concern gives the standard, the shared piece that implements it, how it is checked, and its
+source (an ADR, an NFR, a regulation). A new product writes it after the ADRs, and the walking
+skeleton builds the shared pieces. In existing code it's written from the code, with gaps marked.
+
+The rest of the flow holds features to it:
+
+- **Every stage reads it.** `assess` adds it to the reading list.
+- **The spec:** lists the concerns it touches under `## Cross-cutting`. It turns each NFR it must
+  meet into a measured criterion (`AC-N1 (NFR-02): … then p95 < 200 ms, measured by …`).
+- **The plan:** copies the standards into its Global Constraints, so every task brief carries
+  them. Each AC-N gets a task that measures it.
+- **The reviewers:** the plan auditor flags an uncovered AC-N, or a home-made version of a
+  shared piece. The task and final reviewers check the diff against the standards: missing
+  auth, or secrets or personal data in logs, is Critical.
+- **Validation:** records each AC-N's measured number and a check per concern.
+
+`assess` warns when a planned product has no `cross-cutting.md`, when the file still has
+placeholders, when a spec cites NFRs without AC-N criteria or skips `## Cross-cutting`, and when
+an AC-N is missing from the plan or the validation.
 
 ## Multi-agent runs and loop budgets
 
@@ -285,6 +361,7 @@ mechanisms keep that safe:
 /sdd list               # all features and their stages
 /sdd validate           # force a stage (warns when prerequisites are unmet)
 /sdd new claims-triage --timebox 4h   # empty folder → working prototype in a time box
+/sdd discover claims-portal           # new product: problem, value, NFRs, risks → roadmap → ADRs
 ```
 
 ### Starting from nothing, on a clock
@@ -321,7 +398,8 @@ claude plugin validate .                 # manifest and marketplace check
 
 | stage / status | Meaning | Next |
 |----------------|---------|------|
-| spec / no_feature, missing | Nothing yet | Brainstorm, then write the spec (large work: the roadmap first) |
+| spec / no_feature, missing | Nothing yet | Brainstorm, then write the spec (new product: discovery first; large work: the roadmap first) |
+| spec / discovery_draft, discovery_approval_* | `discovery.md` exists but isn't approved (or was edited since) | Finish it, **user approves the discovery** |
 | spec / roadmap_draft, roadmap_approval_* | `roadmap.md` not approved (or edited since), and the next feature is on it | **User approves the roadmap** |
 | spec / draft | Open questions or not approved | Clarify, review, **user approves** |
 | spec / adr_pending | The approved spec cites an ADR that is missing, unaccepted, edited since acceptance, superseded or rejected | Fix or supersede the ADR, **user accepts it** |
