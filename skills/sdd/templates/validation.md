@@ -42,6 +42,10 @@ Date: <YYYY-MM-DD>
 ## Failures and routing
 - <none | finding → FIX task T0NN | spec question>
 
+## Build cost
+<Only when the submission asks: the coding agent's model and token use for the build, from its usage view.>
+- Build cost: <model, input/output tokens, from where>
+
 ## Production gaps
 <Prototype profile only: every mock, shortcut, descoped item and deferred finding, with what production needs.>
 - <none | item: what production needs>

@@ -1151,6 +1151,14 @@ class Increments(FlowBase):
         self.write(name, "Increment: MVP\nVerdict: %s\nRoute: %s\nSpec-Hash: %s\nTasks-State: %s\nCommit: %s\n"
                    "Integration: %s\n" % (verdict, route, st["Spec-Hash"], st["Tasks-State"], st["Commit"], integration))
 
+    def test_a_prototype_builds_up_to_the_cut_line_then_stops(self):
+        self.approved_plan(tasks_md=TASKS_MVP, spec_extra="Profile: prototype\nTimebox: 4h\nStarted: 2026-12-14T09:00\n")
+        s = self.assertStage("implement", "in_progress")
+        self.assertIn("up to the release cut-line 'MVP'", s["next_action"])
+        self.task_done("T001", "a.py")
+        self.task_done("T002", "b.py")
+        self.assertStage("validate", "increment_pending")  # stops at the line, T003 waits
+
     def test_mvp_is_validated_and_shipped_before_later_phases(self):
         self.approved_plan(tasks_md=TASKS_MVP)
         s = self.assertStage("implement", "in_progress")
@@ -1521,6 +1529,7 @@ REUSE = """## Reuse
 - Run: ./artifact/run.sh <target>
 - Model access: ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL
 - Cost: model, tokens, wall time per run; at most 50k tokens
+- Forms: CLI, MCP server
 - Ships from: main after each green phase
 """
 ACU = "- AC-U1: Given the held-out target, when run, then the same bar holds.\n"
@@ -1567,7 +1576,7 @@ class Reuse(FlowBase):
         self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n## Reuse\n- Run: <cmd>\n")
         w = self.warnings()
         self.assertIn("'## Reuse' section still has <placeholders>", w)
-        self.assertIn("no Held-out target, Cost line", w)
+        self.assertIn("no Held-out target, Cost, Forms line", w)
         self.assertIn("no AC-U criteria", w)
         self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n" + REUSE + ACU)
         self.assertNotIn("Reuse", self.warnings())
@@ -1580,6 +1589,13 @@ class Reuse(FlowBase):
         body = re.search(r"^## Reuse$.*?(?=^## )", tpl, re.M | re.S).group(0)
         self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n" + body)
         self.assertIn("'## Reuse' section still has <placeholders>", self.warnings())
+
+    def test_hostile_tasks_need_a_test_environment(self):
+        self.approved_plan(tasks_md=TASKS_MD.replace("create module**", "create module** (hostile)", 1))
+        self.assertIn("names no 'Test-Env:'", self.warnings())
+        self.approved_plan(tasks_md=TASKS_MD.replace("create module**", "create module** (hostile)", 1),
+                           spec_extra="- Test-Env: Codespace or CI only\n")
+        self.assertNotIn("Test-Env", self.warnings())
 
     def test_no_reuse_section_no_reuse_warnings(self):
         self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")

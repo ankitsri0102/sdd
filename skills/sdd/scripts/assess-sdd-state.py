@@ -91,7 +91,7 @@ ACN_REF = re.compile(r"\bAC-N\d+\b")
 ACU_REF = re.compile(r"\bAC-U\d+\b")  # reuse criteria of an artifact others run (spec.md "## Reuse")
 # `Artifact-Dir: artifact/` in spec.md: the build goes in that folder; code outside it is read, never changed.
 ARTIFACT_RE = re.compile(r"^\s*(?:[-*]\s+)?\**Artifact-Dir\**\s*:\s*`?([^`\s<>]+)`?\s*$", re.I | re.M)
-REUSE_KEYS = ("Held-out target", "Run", "Cost")
+REUSE_KEYS = ("Held-out target", "Run", "Cost", "Forms")
 DISCOVERY_FILE = "discovery.md"  # <root>/discovery.md: problem, users, value, NFRs, risks (templates/discovery.md)
 ROADMAP_FILE = "roadmap.md"  # <root>/roadmap.md: features in priority order, grouped into releases
 ROADMAP_ITEM = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?\**`?([a-z0-9][a-z0-9._-]{0,63})`?\**\s*(?:[—–:-]+\s*(.*))?$")
@@ -978,6 +978,11 @@ def _assess(root: Path, feature):
             w.append("%s still has <placeholders>: fill in each concern or mark it n/a with the reason." % CROSS_FILE)
         if not sp:
             return w
+        if (stage in ("tasks", "implement") and re.search(r"\(hostile\)", texts.get("tasks") or "", re.I)
+                and not re.search(r"^\s*(?:[-*]\s+)?\**Test-Env\**\s*:\s*[^<\s]", sp, re.I | re.M)):
+            w.append("tasks.md has (hostile) tasks but spec.md names no 'Test-Env:': say where tests that attack "
+                     "or exhaust the machine may run (a cloud dev box, a VM, CI), and never run them elsewhere "
+                     "(profiles/prototype.md, 'Reusable artifacts').")
         w.extend(reuse_warnings(stage, sp))
         if out["profile"] == "prototype":
             return w
