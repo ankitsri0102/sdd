@@ -52,6 +52,13 @@ Existing code: <root>/project.md is the project context every stage reads (archi
 conventions, commands, protected paths, hard rules); a repository that has code but no project.md
 is mapped first. Before a feature's first task, `sdd-task.py baseline` records the test suite's
 result on the untouched code (.sdd/<feature>/baseline.json); a red baseline is a gate.
+A spec with `Artifact-Dir: <folder>` builds only in that folder: code outside it is reference
+material (no project map, no baseline for it).
+
+Reusable artifacts: a spec with a `## Reuse` section (a tool, CLI, skill, plugin or API that others
+install and run) names a held-out target, the one run command and a cost budget, and carries AC-U
+criteria (runs unchanged on the held-out target, cold start from the README, cost report). assess
+warns while the spec, the plan or validation leaves one of them out.
 
 Approval log: when .sdd/approvals.jsonl exists (the SDD hooks create it and append an entry each
 time the user's own chat message approves), an Approved-Hash or a chosen Mode only counts if the
@@ -81,6 +88,10 @@ CLARIFY_RE = re.compile(r"\[NEEDS CLARIFICATION", re.I)
 CROSS_FILE = "cross-cutting.md"  # <root>/cross-cutting.md: the standard per cross-cutting concern
 NFR_REF = re.compile(r"\bNFR-\d+\b")
 ACN_REF = re.compile(r"\bAC-N\d+\b")
+ACU_REF = re.compile(r"\bAC-U\d+\b")  # reuse criteria of an artifact others run (spec.md "## Reuse")
+# `Artifact-Dir: artifact/` in spec.md: the build goes in that folder; code outside it is read, never changed.
+ARTIFACT_RE = re.compile(r"^\s*(?:[-*]\s+)?\**Artifact-Dir\**\s*:\s*`?([^`\s<>]+)`?\s*$", re.I | re.M)
+REUSE_KEYS = ("Held-out target", "Run", "Cost")
 DISCOVERY_FILE = "discovery.md"  # <root>/discovery.md: problem, users, value, NFRs, risks (templates/discovery.md)
 ROADMAP_FILE = "roadmap.md"  # <root>/roadmap.md: features in priority order, grouped into releases
 ROADMAP_ITEM = re.compile(r"^\s*[-*]\s+(?:\[[ xX]\]\s+)?\**`?([a-z0-9][a-z0-9._-]{0,63})`?\**\s*(?:[—–:-]+\s*(.*))?$")
@@ -269,7 +280,7 @@ def is_code(rel):
     return Path(name).suffix in CODE_EXT or any(fnmatch.fnmatch(name, m) for m in PROJECT_MARKERS)
 
 
-def existing_code(root):
+def existing_code(root, within=None):
     """Source files and manifests outside the SDD root (posix paths, relative to the repo top or the cwd).
 
     With git: tracked and untracked files that are not ignored. Without git: a walk of the working
@@ -288,7 +299,14 @@ def existing_code(root):
                 files.append(norm(os.path.relpath(os.path.join(dirpath, n), ".")))
             if seen > WALK_LIMIT:
                 break
-    return [f for f in files if is_code(f) and not f.startswith(pre)]
+    return [f for f in files if is_code(f) and not f.startswith(pre) and (not within or f.startswith(within))]
+
+
+def artifact_dir(spec):
+    """The folder a spec's `Artifact-Dir:` names (posix, with a trailing slash), or None."""
+    m = ARTIFACT_RE.search(spec or "")
+    d = norm(m.group(1)).strip("/") if m else ""
+    return d + "/" if d and d != "." else None
 
 
 def norm(path):
@@ -898,7 +916,11 @@ def _assess(root: Path, feature):
             out["read"].append(ctx["path"])
         elif code and stage in ("spec", "tasks"):
             out["warnings"].append("This repository has code but no %s/%s: map the project first "
-                                   "(stages/1-spec-generation.md, 'Map the project')." % (root.as_posix(), PROJECT_FILE))
+                                   "(stages/1-spec-generation.md, 'Map the project')%s." % (
+                                       root.as_posix(), PROJECT_FILE,
+                                       ", or, for a prototype built in its own folder that only reads that code, set "
+                                       "'Artifact-Dir:' in spec.md (profiles/prototype.md, 'Reusable artifacts')"
+                                       if out["profile"] == "prototype" else ""))
         elif code and stage == "done":
             out["warnings"].append("The project has code now but no %s/%s. Write it while this feature is fresh "
                                    "(templates/project.md): the next feature lands in existing code and needs it."
@@ -954,7 +976,10 @@ def _assess(root: Path, feature):
                      "each invent their own." % (root.as_posix(), CROSS_FILE))
         elif cross_t is not None and PLACEHOLDER_RE.search(cross_t) and stage in ("spec", "tasks"):
             w.append("%s still has <placeholders>: fill in each concern or mark it n/a with the reason." % CROSS_FILE)
-        if not sp or out["profile"] == "prototype":
+        if not sp:
+            return w
+        w.extend(reuse_warnings(stage, sp))
+        if out["profile"] == "prototype":
             return w
         acn = sorted(set(ACN_REF.findall(sp)), key=lambda x: int(x[4:]))
         if stage == "spec":
@@ -976,6 +1001,37 @@ def _assess(root: Path, feature):
                          % ", ".join(miss))
         return w
 
+    def reuse_warnings(stage, sp):
+        """An artifact others run (spec.md '## Reuse'): its AC-U criteria (held-out target, cold start from the
+        README, cost report) carried from spec to plan to validation."""
+        body = section(sp, "Reuse")
+        if body is None:
+            return []
+        w, acu = [], sorted(set(ACU_REF.findall(sp)), key=lambda x: int(x[4:]))
+        if stage == "spec":
+            if re.search(r"<[^<>\n]*\s[^<>\n]*>|^\s*[-*]\s+[^:\n]+:\s*<", body, re.M):  # a template phrase,
+                # not a command's <arg>
+                w.append("spec.md's '## Reuse' section still has <placeholders>: fill each line, or delete the "
+                         "section if nobody else will run this.")
+            miss = [k for k in REUSE_KEYS if not re.search(r"^\s*[-*]?\s*\**%s\**\s*:" % re.escape(k), body, re.I | re.M)]
+            if miss:
+                w.append("spec.md's '## Reuse' section has no %s line (templates/spec.md)." % ", ".join(miss))
+            if not acu:
+                w.append("spec.md has a '## Reuse' section but no AC-U criteria: it runs on the held-out target "
+                         "unchanged (AC-U1), from a fresh clone and the README alone (AC-U2), and reports model, "
+                         "tokens and time within its budget (AC-U3).")
+        elif stage in ("tasks", "implement") and texts.get("tasks") is not None:
+            miss = [a for a in acu if a not in texts["tasks"]]
+            if miss:
+                w.append("No task checks %s: each AC-U criterion needs a task whose Done when checks it "
+                         "(profiles/prototype.md, 'Reusable artifacts')." % ", ".join(miss))
+        elif stage in ("validate", "done") and texts.get("val") is not None:
+            miss = [a for a in acu if a not in texts["val"]]
+            if miss:
+                w.append("validation.md has no evidence for %s: run the held-out target, the cold start and the "
+                         "cost report for real and record what they printed." % ", ".join(miss))
+        return w
+
     unmapped = bool(code) and not ctx
     if not name:
         return finish("spec", "no_feature", "Ask the user what to build and pick a short kebab-case feature "
@@ -990,6 +1046,11 @@ def _assess(root: Path, feature):
     spec, tasks, audit, ledger_t, val, hand = (files[n] for n in
         ("spec.md", "tasks.md", "audit.md", "progress.md", "validation.md", "handoff.md"))
     texts.update(spec=spec, tasks=tasks, val=val)
+    adir = artifact_dir(spec)
+    if adir:  # code outside the artifact's folder is reference material: no project map, no baseline for it
+        code = existing_code(root, adir)
+        unmapped = bool(code) and not ctx
+        out["project"].update(existing_code=bool(code), artifact_dir=adir)
     appr = load_approvals(name)
     out["approvals"]["enforced"] = appr is not None
 

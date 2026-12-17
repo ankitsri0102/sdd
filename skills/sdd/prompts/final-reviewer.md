@@ -44,6 +44,11 @@ permission to break it.
    in logs, is **Critical**; another deviation with no reason in the spec is **Important**.
 10. **Non-functional criteria.** Each `AC-N` has a measurement that ran, with a number that
    meets the target. A claim with no number is **Important**.
+11. **Reuse** (only when the spec has a `## Reuse` section). Code keyed to the build target
+   (its file names, ids, strings, fixtures, or rules that only fit it) is **Critical**: the
+   artifact must work on a different target of the same kind. So is a key or token hard-coded,
+   printed or logged. A run that needs a human step beyond the README's setup and one command,
+   or AC-U evidence that is missing or ran only on the build target, is **Important**.
 
 ## Output (no preamble)
 

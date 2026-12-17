@@ -1513,6 +1513,79 @@ class CrossCutting(FlowBase):
         self.assertIn("No task measures AC-N1", self.warnings())
 
 
+
+REUSE = """## Reuse
+- Artifact-Dir: artifact/
+- Build target: starter-assets/shop
+- Held-out target: a Django app made from the public tutorial, unseen while building
+- Run: ./artifact/run.sh <target>
+- Model access: ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_MODEL
+- Cost: model, tokens, wall time per run; at most 50k tokens
+- Ships from: main after each green phase
+"""
+ACU = "- AC-U1: Given the held-out target, when run, then the same bar holds.\n"
+
+
+class Reuse(FlowBase):
+    """An artifact others run: Artifact-Dir scopes the build, '## Reuse' carries AC-U criteria to plan and validation."""
+
+    def warnings(self):
+        return "\n".join(self.state()["warnings"])
+
+    def starter(self):
+        d = self.tmp / "starter-assets" / "shop"
+        d.mkdir(parents=True)
+        (d / "app.py").write_text("print('shop')\n")
+        self.commit("starter")
+
+    def test_code_outside_the_artifact_folder_is_reference_only(self):
+        self.starter()
+        self.write("spec.md", "# Spec\nStatus: draft\nProfile: prototype\nTimebox: 4h\n- FR-001: MUST work\n")
+        w = self.warnings()
+        self.assertIn("map the project first", w)
+        self.assertIn("Artifact-Dir:", w)  # the prototype hint
+        self.write("spec.md", "# Spec\nStatus: draft\nProfile: prototype\nTimebox: 4h\nArtifact-Dir: artifact/\n"
+                              "- FR-001: MUST work\n")
+        s = self.state()
+        self.assertNotIn("map the project first", "\n".join(s["warnings"]))
+        self.assertEqual(s["project"]["artifact_dir"], "artifact/")
+        self.assertFalse(s["project"]["existing_code"])
+
+    def test_the_baseline_only_covers_the_artifact_folder(self):
+        self.starter()
+        self.approved_plan(spec_extra="Artifact-Dir: artifact/\n")
+        self.run_py(TASK, "baseline", "demo", "--none")  # starter code is not the artifact's
+        self.assertEqual(self.state()["baseline"]["status"], "none")
+        self.run_py(TASK, "start", "demo", "T001")
+
+    def test_starter_code_still_needs_a_baseline_without_an_artifact_folder(self):
+        self.starter()
+        self.approved_plan()
+        self.assertNotEqual(self.run_py(TASK, "baseline", "demo", "--none", check=False).returncode, 0)
+
+    def test_reuse_criteria_reach_the_plan_and_validation(self):
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n## Reuse\n- Run: <cmd>\n")
+        w = self.warnings()
+        self.assertIn("'## Reuse' section still has <placeholders>", w)
+        self.assertIn("no Held-out target, Cost line", w)
+        self.assertIn("no AC-U criteria", w)
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n" + REUSE + ACU)
+        self.assertNotIn("Reuse", self.warnings())
+        self.assertNotIn("AC-U", self.warnings())
+        self.approved_plan(spec_extra=REUSE + ACU)
+        self.assertIn("No task checks AC-U1", self.warnings())
+
+    def test_the_template_reuse_section_counts_as_unfilled(self):
+        tpl = (SCRIPTS.parent / "templates" / "spec.md").read_text()
+        body = re.search(r"^## Reuse$.*?(?=^## )", tpl, re.M | re.S).group(0)
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n" + body)
+        self.assertIn("'## Reuse' section still has <placeholders>", self.warnings())
+
+    def test_no_reuse_section_no_reuse_warnings(self):
+        self.write("spec.md", "# Spec\nStatus: draft\n- FR-001: MUST work\n")
+        self.assertNotIn("Reuse", self.warnings())
+
+
 ADR = """# ADR-{n}: {title}
 Status: proposed
 Date: 2026-12-15

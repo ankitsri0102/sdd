@@ -35,6 +35,9 @@ When the user asks to "run sdd" or types `/sdd …`:
 - Only the user approves specs and plans, and chooses how to integrate. An approval is stamped
   as `Approved-Hash`; editing an approved spec needs fresh approval.
 - Time-boxed prototypes use `profiles/prototype.md`: cut scope (stretch phases), never evidence.
+- An artifact others will run gets a `## Reuse` section in its spec: it must pass AC-U checks on a
+  held-out target it was never built against (no special cases for the build target), from a
+  fresh clone and its README with one command, and report model and tokens with no key exposed.
 - No production code without a failing test first.
 - No claims of done, passing, or fixed without fresh command output.
 - Only `sdd-task.py done` checks a task box.

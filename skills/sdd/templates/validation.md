@@ -23,6 +23,7 @@ Date: <YYYY-MM-DD>
 | AC1.1 | `pytest tests/x::test_y -q` → 1 passed | PASS |
 | AC1.2 | `curl -s :8080/items?limit=-1` → 400 `{"error":"limit"}` | PASS |
 | AC-N1 | `k6 run load/orders.js` → p95 143 ms at 50 rps (target < 200 ms) | PASS |
+| AC-U2 | fresh `git clone` → README setup + `./run.sh sample` → exit 0, `out/report.md` written | PASS |
 
 ## Cross-cutting
 | Concern | Check | Result |

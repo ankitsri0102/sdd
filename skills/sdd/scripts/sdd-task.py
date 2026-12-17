@@ -163,7 +163,7 @@ def require_baseline(root, feature):
         return
     if feature_begun(fdir, feature):
         return  # work that began before baselines were recorded
-    code = A.existing_code(Path(root))
+    code = A.existing_code(Path(root), A.artifact_dir(A.read(fdir / "spec.md")))
     if code:
         die("this repository already has code (%d source files), so record how its tests behave before you change "
             "anything: `sdd-task.py baseline %s` (runs project.md's Test command) or `--test \"<full suite>\"`."
@@ -482,7 +482,7 @@ def cmd_baseline(a):
     if feature_begun(fdir, a.feature):
         die("%s has started tasks: the baseline is taken before the first task, on the untouched code." % a.feature)
     root = Path(a.root)
-    code = A.existing_code(root)
+    code = A.existing_code(root, A.artifact_dir(A.read(fdir / "spec.md")))
     if a.none:
         if code:
             die("this repository has code (%d source files): run its suite instead (`--test`)." % len(code))
