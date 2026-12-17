@@ -62,6 +62,7 @@ standard says why; the user approves it with the spec.>
 - <New project only: Stack: <language, framework, storage, test runner> · Architecture: <one line> (ADR-NNNN, …)>
 - <Any decision this spec rests on: ADR-NNNN. assess holds the spec until each cited ADR is accepted.>
 - <Compatibility, security, platform, dependency limits>
+- <Test-Env: where hostile or exhausting tests may run, e.g. Codespace or CI only (prototype, Reuse)>
 
 ## Mocked for the prototype
 <Prototype profile only; otherwise delete. Each fake edge and what production needs.>
@@ -76,18 +77,19 @@ standard says why; the user approves it with the spec.>
 delete. See profiles/prototype.md, "Reusable artifacts".>
 - Artifact-Dir: <folder the artifact lives in, e.g. artifact/; code outside it is only read>
 - Build target: <the app, data or environment it is developed against>
-- Held-out target: <another of the same kind, unseen while building, and where it comes from>
+- Held-out target: <another of the same kind, or unseen input variants, kept out of the build loop; where it comes from>
 - Run: <the one command, after the README's setup>
+- Forms: <how people use it: HTTP API, CLI or client, MCP server, skill or plugin; the core first, the rest thin wrappers>
 - Model access: <environment variables for endpoint, key and model | n/a>
-- Cost: <what each run reports (model, tokens, time) and the budget, e.g. ≤ 50k tokens a run>
+- Cost: <what each run reports (model, tokens, time) and the budget; with no model calls, latency or overhead>
 - Ships from: <main after each green phase | at finish>
 
 **Reuse criteria**
 - AC-U1: Given the held-out target, when <the Run command>, then <the same bar as on the build target>, with no
   change to the artifact and nothing in it keyed to the build target.
-- AC-U2: Given a fresh clone and only the README's setup, when <the Run command>, then it completes with no
+- AC-U2: Given a fresh clone and only the README's setup (for every form in Forms), when <the Run command>, then it completes with no
   human step and writes results to <the results folder>.
-- AC-U3: Given a run, then it reports model, tokens and time within <the Cost budget>, and no key appears in
+- AC-U3: Given a run, then it reports <the Cost measures> within <the Cost budget>, and no key appears in
   code, logs or output.
 
 ## Assumptions

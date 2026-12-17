@@ -107,10 +107,17 @@ the documented command, and the README's setup lists it.
 - **Audit:** run the plan audit yourself as a separate pass in the auditor's role and write
   `Auditor: self (prototype profile)`. Coverage of must-have criteria is still Critical.
 - **Mode:** recommend `inline`.
+- **Ship in increments** when the brief has tiers, or the user wants to push a demoable MVP
+  before going on. Put `## Release: mvp` after the must-have phases, and another cut-line after
+  each later tier (`## Release: points`). Size the MVP to end by about the half-way mark of the
+  box, so there is time left for the rest.
 
 ## Stage 3 changes: Implementation
 
-- **Run every remaining phase in one invocation**, without stopping between phases.
+- **Run every remaining phase in one invocation**, without stopping between phases, up to the
+  next `## Release:` cut-line. There, validate the increment (`validation-<name>.md`, its Demo
+  Script steps) and stop at its finishing gate: the user chooses to merge and push it, then says
+  to continue, and the next run builds the phases below the cut-line.
 - **TDD applies to domain logic, rules, data transformations and integration stubs.** UI glue
   and scaffolding tasks state a check instead (a smoke test, a `curl`, a page that loads), as
   the approved plan says.
@@ -161,9 +168,30 @@ WORKS ON THE BUILD TARGET IS A DEMO. WORKS ON A TARGET IT NEVER SAW, FROM THE RE
   and the artifact never edits it.
 - **A held-out target.** In Stage 1, name a second target of the same kind: another sample in the
   workspace, a public example, or one you make in a different shape (another framework, layout,
-  naming). Don't open it while building. Nothing in the artifact may key on the build target:
+  naming). Don't open it while building. When the judge varies the *inputs* rather than the
+  target (unseen attack variants, random secrets, ports and file names, new data in the same
+  format), the held-out target is a set of variants you write in Stage 1 and keep out of the
+  build loop until validation. Nothing in the artifact may key on the build target:
   no file names, ids, strings, fixtures or rules that only fit it. Every rule says what kind of
   input it handles and why.
+- **The forms people use it through.** In Stage 1, decide which forms the core is offered in,
+  and record them as `Forms:` in the Reuse section: an HTTP API, a CLI or client library, an MCP
+  server, an agent skill or plugin (Claude Code, Copilot, Cursor), a GitHub Action. Pick the forms
+  its users actually reach for: a service that agents will call needs an MCP server or a skill;
+  a tool developers run needs a CLI. Each form other than the core is a thin wrapper over one
+  shared client, with no core logic of its own, so a fix lands once and no wrapper can weaken the
+  core's guarantees. The wrappers get their own user stories and their own increment
+  (`## Release: adapters`) after the core's minimum, unless the brief scores a form as the
+  minimum. Each one is checked the way its users meet it:
+
+  | Form | Its check |
+  |------|-----------|
+  | CLI or client | Installed from the README in a fresh environment; one real command against the core |
+  | MCP server | A real MCP client (the SDK's client or an inspector) lists its tools and calls one; errors come back as tool results the agent can read |
+  | Skill or plugin | The platform's validator (`claude plugin validate`); installed from the README; an agent given a matching task uses it |
+  | HTTP API | The documented endpoints called with `curl` from the README |
+
+  AC-U2's cold start covers every form, not just the core.
 - **One command.** After the documented setup, one command runs it end to end with no prompts and
   no human step. Configuration comes from the environment and flags, never edited constants.
 - **Model calls** (when it calls an LLM). Endpoint, key and model come from environment
@@ -172,13 +200,25 @@ WORKS ON THE BUILD TARGET IS A DEMO. WORKS ON A TARGET IT NEVER SAW, FROM THE RE
   input, and send only the context a call needs. Every run reports the model, input and output
   tokens (from the API's usage fields), cache hits and wall time, and writes that report next
   to its results.
+- **No model calls?** Then `Cost:` is the run's own price: latency (p50, p95), overhead against
+  running natively, memory, or whatever the brief measures. AC-U3 checks that instead.
 - **Output you can trust.** Each finding or result it emits carries its evidence (the file and
   line, the command and its output, the request and response), so a reader can check it.
 - **README.** It states what the artifact does, the approach, setup, the run command, where
   results are written, and the model and token use of a typical run. Keep it current at every
   phase checkpoint.
-- **Ships from.** If only one branch counts (often `main`), say so in `Ships from:`. Approving
-  the plan then approves merging each green phase into it; pushing still asks.
+- **Dangerous tests run somewhere disposable.** Tests that attack or exhaust the machine (fork
+  bombs, disk fills, memory blowups, escape attempts, load tests) run only in a throwaway
+  environment: a cloud dev box, a VM, CI. Never on the developer's own machine. The spec records
+  it as `Test-Env:` under Constraints, the plan marks those tasks `(hostile)`, and the agent runs
+  them only after checking where it is (`hostname`, `uname -a`, the `CODESPACES` or `CI`
+  variable). If it is not in that environment, it stops and says so instead of running them.
+- **The build's own cost.** When the submission asks what building it cost, record the coding
+  agent's model and token use (its `/cost` or usage view, or the event's dashboard) at each phase
+  checkpoint in `progress.md`, and the total in validation's `Build cost:` line.
+- **Ships from.** If only one branch counts (often `main`), say so in `Ships from:`, for example
+  `main at each release cut-line`. Approving the plan then approves merging each validated
+  increment (or each green phase, if the spec says so) into it; pushing still asks.
 
 **The plan** puts the three AC-U checks in the last must-have phase, with real commands:
 
@@ -186,7 +226,7 @@ WORKS ON THE BUILD TARGET IS A DEMO. WORKS ON A TARGET IT NEVER SAW, FROM THE RE
 |-----------|------------------|
 | AC-U1 held-out target | The run command on the held-out target completes and meets the same bar as on the build target, with no change to the artifact; `grep -rn` of the artifact for the build target's names finds nothing outside tests. |
 | AC-U2 cold start | `git clone` the repo into a fresh temp folder, export only the documented environment variables, run the README's setup and run commands exactly as written: it completes with no prompt, and results land where the README says. |
-| AC-U3 cost | The run's report shows model, tokens and time within `Cost:`; `grep` of the code, logs and output finds no key. |
+| AC-U3 cost | The run's report shows model, tokens and time within `Cost:` (with no model calls: the measured latency or overhead); `grep` of the code, logs and output finds no key. |
 
 **Validation** records what those commands printed, and the CI run on the pushed commit
 (`gh run list` or the platform's equivalent). An AC-U that fails is a must-have failure:
@@ -203,4 +243,5 @@ descope features before letting one of these slip.
 | "I'll quietly drop this must-have story" | Must-have scope is the user's call. Ask. |
 | "A quick special case for the sample makes the demo work" | It fails on the held-out target, and readers of the code see it. Handle the kind of input, not the instance. |
 | "It runs on my machine, the README is fine" | Only the cold start from a fresh clone proves that. |
+| "The hostile test is quick, I'll run it here" | A fork bomb doesn't care whose laptop it is. Check `Test-Env:` first. |
 | "One call per item is simpler" | Batch and cache. Token use is part of what it costs to run. |

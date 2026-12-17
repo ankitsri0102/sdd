@@ -389,6 +389,9 @@ plugin, MCP server, API), the spec gets a `## Reuse` section:
 
 - `Artifact-Dir:` keeps the build in its own folder; code outside it is read only, with no
   project map or baseline needed.
+- `Forms:` says how people will use it (HTTP API, CLI, MCP server, skill or plugin). The core
+  comes first; the other forms are thin wrappers over one client, built in their own increment and
+  each checked the way its users meet it.
 - It names a **held-out target** of the same kind, left unseen while building, and the **one run
   command**.
 - For LLM calls: environment variables only, batched and cached calls, and a per-run report of
@@ -399,6 +402,12 @@ plugin, MCP server, API), the spec gets a `## Reuse` section:
   - **AC-U3:** the cost report is within budget, with no key in code, logs or output.
 - The plan auditor and final reviewer treat code written for the build target, or a leaked key,
   as Critical.
+- The held-out target can be unseen input variants (attack variants, random names) when that is
+  what the judges vary; an artifact with no model calls budgets latency or overhead instead.
+- Tests that attack or exhaust the machine are marked `(hostile)` and run only where the spec's
+  `Test-Env:` says (a cloud dev box, VM or CI); `assess` warns when it is missing.
+- When the submission asks what the build cost, the coding agent's model and token use is
+  recorded at each checkpoint and totalled in validation's `Build cost:`.
 
 To inspect state by hand, from the target repo's root (`<skill-dir>` is wherever the skill
 lives: `.claude/skills/sdd`, `.github/skills/sdd`, `.cursor/skills/sdd`, `.agents/skills/sdd`, the
