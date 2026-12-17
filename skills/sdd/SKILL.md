@@ -83,7 +83,7 @@ final reviewer hold the code to them.
 | Profile | Use for | Differences |
 |---------|---------|-------------|
 | `standard` (default) | Features, fixes and changes in an existing codebase | Everything as written in the stages |
-| `prototype` | A working prototype inside a time box, often from an empty folder | `profiles/prototype.md`: a bootstrap step, a time budget per stage, batched questions, self-run reviews, inline mode, all phases in one run, descopable stretch phases, and a demo-script validation |
+| `prototype` | A working prototype inside a time box, often from an empty folder | `profiles/prototype.md`: a bootstrap step, a time budget per stage, batched questions, self-run reviews, inline mode, all phases in one run, descopable stretch phases, and a demo-script validation. In an existing workspace it takes stock of rules, tools and CI; an artifact others will run adds `## Reuse` (held-out target, cold start from the README, cost report) |
 
 In a new or empty project with no explicit time box, use `standard` and follow the "New
 project" notes in the stages.

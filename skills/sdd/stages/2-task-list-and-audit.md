@@ -50,6 +50,15 @@ the spec gets a task whose **Done when** measures it (a load test, a timing asse
 check) and records the number; `assess` warns about an AC-N no task names. Each concern the spec's
 `## Cross-cutting` lists is covered by a task that tests it (an unauthenticated call is refused, an
 audit row is written), not only by a reviewer's eye.
+
+**Tools for evidence.** Pick the tool each check needs from the spec's `Tooling:` line or the
+environment (a browser driver for UI criteria, a load tool for latency and throughput, a container
+or sandbox for untrusted inputs, the CI run for "passes on push"). The first task that needs a tool
+installs it with the documented command and adds it to the README's setup.
+
+**Reusable artifacts.** A spec with `## Reuse` gets a task per `AC-U` criterion in the last
+must-have phase (`profiles/prototype.md`, "Reusable artifacts"), and copies `Artifact-Dir:`, the
+model-access variables and the cost budget into `## Global Constraints`.
 3. **Phase 3 onward**: one phase per user story, in priority order. Each phase ends at a
    **Checkpoint**: a demo-able, independently testable increment.
 4. **Final phase, Polish**: docs and hardening. Keep it small; fold most docs into the tasks that need them.

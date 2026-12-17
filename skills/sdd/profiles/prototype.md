@@ -49,6 +49,28 @@ commit needs it.
 No scaffolding, no dependencies, no stack yet: the stack is decided in Stage 1, and building
 starts only after approval.
 
+**In a workspace that already has files** (a team repo, a template, starter material), skip the
+steps above that are done, and take stock instead (~5 min, read only):
+
+- **Rules.** The workspace's `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and README: hard rules,
+  scoring or acceptance criteria, where things must live, which branch counts. Hard rules go
+  verbatim under the spec's **Constraints**; a rule that disqualifies the work if broken is a
+  must-have criterion, never stretch.
+- **Tools.** What is installed (`python3 --version`, `node --version`, `docker --version`, `uv`,
+  `gh`, test runners) and what can be installed on demand (scripts such as `tools/*.sh`, `Makefile`
+  targets, `.devcontainer/`). Don't install anything yet: record them as `Tooling:` under
+  Constraints, each with the command that installs it.
+- **CI.** `.github/workflows/`, `.gitlab-ci.yml` and the like: what runs on push. The tests you write
+  must pass there, not only locally.
+- **Material.** Starter or sample assets: what kind of thing they are (an app, a dataset, logs, an
+  API), which one is the build target, and whether there are others of the same kind.
+
+Pick evidence tools from `Tooling:` in Stage 2, by what each criterion needs: a browser driver
+(Playwright, Cypress) for UI criteria, a load tool (k6, Locust, `hey`) for throughput and latency
+AC-N, a container or sandbox (Docker, gVisor) when the artifact runs code or apps it doesn't
+trust, the CI run for "tests pass on push". The task that first needs a tool installs it, with
+the documented command, and the README's setup lists it.
+
 ## Stage 1 changes: Spec
 
 - **Ground in the problem, not the code.** There is no code to read. Establish: the users and
@@ -66,6 +88,8 @@ starts only after approval.
 - **Fake the enterprise edges, on purpose.** Name each one in a `## Mocked for the prototype`
   section: auth (a fixed demo user), external systems (stubs with canned responses), data
   (seed fixtures). Each entry says what the production version needs.
+- **Something others will run?** Add the `## Reuse` section and AC-U criteria ("Reusable
+  artifacts" below), with the held-out target named now, before any code exists.
 - **Write a `## Demo Script`.** 3–8 numbered steps a stakeholder would watch, each mapped to
   acceptance criteria. Validation walks this script.
 - **Review:** do the spec review yourself as a separate pass in the spec-reviewer's role
@@ -114,10 +138,59 @@ didn't stay in a stretch phase.
 - **Acceptance evidence:** walk the Demo Script for real and record each step's evidence. Every
   **must-have** criterion needs PASS; UNVERIFIED still counts as FAIL. Descoped stretch
   criteria are listed as `DESCOPED`, not FAIL.
+- **Reuse:** with a `## Reuse` section, run the AC-U checks last, on the final commit: the
+  held-out target, the cold start, the cost report, and the CI run on the pushed commit.
 - **Production gaps:** fill `## Production gaps` in `validation.md`: every mock, shortcut,
   descoped item and deferred finding, each with what production needs.
 - **Finish:** the menu is unchanged. On a fresh repo, "merge" means merging `sdd/<feature>`
   back to `main`.
+
+## Reusable artifacts
+
+When the prototype is something **other people install and run** (a CLI, skill, plugin, MCP
+server, API, library, agent), it is judged on a target it was not built against, from its README,
+by someone who can't ask you. Add a `## Reuse` section to the spec (`templates/spec.md`) and the
+AC-U criteria; `assess` checks they reach the plan and validation.
+
+```
+WORKS ON THE BUILD TARGET IS A DEMO. WORKS ON A TARGET IT NEVER SAW, FROM THE README, IS AN ARTIFACT.
+```
+
+- **Its own folder.** `Artifact-Dir: artifact/` keeps the build apart from starter material and
+  the rest of the workspace. Code outside it is reference: no project map, no baseline for it,
+  and the artifact never edits it.
+- **A held-out target.** In Stage 1, name a second target of the same kind: another sample in the
+  workspace, a public example, or one you make in a different shape (another framework, layout,
+  naming). Don't open it while building. Nothing in the artifact may key on the build target:
+  no file names, ids, strings, fixtures or rules that only fit it. Every rule says what kind of
+  input it handles and why.
+- **One command.** After the documented setup, one command runs it end to end with no prompts and
+  no human step. Configuration comes from the environment and flags, never edited constants.
+- **Model calls** (when it calls an LLM). Endpoint, key and model come from environment
+  variables, named in the README; nothing hard-codes, prints, logs or commits a key. Prefer fewer,
+  larger calls (batch the inputs, ask for structured output), cache responses by a hash of the
+  input, and send only the context a call needs. Every run reports the model, input and output
+  tokens (from the API's usage fields), cache hits and wall time, and writes that report next
+  to its results.
+- **Output you can trust.** Each finding or result it emits carries its evidence (the file and
+  line, the command and its output, the request and response), so a reader can check it.
+- **README.** It states what the artifact does, the approach, setup, the run command, where
+  results are written, and the model and token use of a typical run. Keep it current at every
+  phase checkpoint.
+- **Ships from.** If only one branch counts (often `main`), say so in `Ships from:`. Approving
+  the plan then approves merging each green phase into it; pushing still asks.
+
+**The plan** puts the three AC-U checks in the last must-have phase, with real commands:
+
+| Criterion | Task's Done when |
+|-----------|------------------|
+| AC-U1 held-out target | The run command on the held-out target completes and meets the same bar as on the build target, with no change to the artifact; `grep -rn` of the artifact for the build target's names finds nothing outside tests. |
+| AC-U2 cold start | `git clone` the repo into a fresh temp folder, export only the documented environment variables, run the README's setup and run commands exactly as written: it completes with no prompt, and results land where the README says. |
+| AC-U3 cost | The run's report shows model, tokens and time within `Cost:`; `grep` of the code, logs and output finds no key. |
+
+**Validation** records what those commands printed, and the CI run on the pushed commit
+(`gh run list` or the platform's equivalent). An AC-U that fails is a must-have failure:
+descope features before letting one of these slip.
 
 ## Red flags
 
@@ -128,3 +201,6 @@ didn't stay in a stretch phase.
 | "We're behind, I'll skip validation" | Descope a stretch phase instead. A validated small prototype beats an unvalidated big one. |
 | "Real SSO would be more impressive" | Mock it, list it in Production gaps, and spend the time on the core workflow. |
 | "I'll quietly drop this must-have story" | Must-have scope is the user's call. Ask. |
+| "A quick special case for the sample makes the demo work" | It fails on the held-out target, and readers of the code see it. Handle the kind of input, not the instance. |
+| "It runs on my machine, the README is fine" | Only the cold start from a fresh clone proves that. |
+| "One call per item is simpler" | Batch and cache. Token use is part of what it costs to run. |

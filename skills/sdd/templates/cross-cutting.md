@@ -24,4 +24,5 @@
 | Accessibility | <WCAG 2.2 AA; keyboard and screen-reader checks> | <…> | <automated a11y check in CI> | |
 | Internationalisation | <locales, time zones in UTC at rest, currency handling> | <…> | <…> | |
 | Build, CI and environments | <pipeline stages, environments, how a change reaches production, rollback> | <…> | <pipeline green> | <ADR-…> |
+| Model calls (LLM) | <endpoint, key and model from env vars; batched, structured calls; cache by input hash; tokens and model reported per run; keys never logged> | <…> | <cost report within budget> | |
 | Testing levels | <unit / integration / end-to-end split, test data, what runs in CI> | <…> | <…> | |

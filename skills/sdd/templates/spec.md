@@ -71,6 +71,25 @@ standard says why; the user approves it with the spec.>
 <Prototype profile only; otherwise delete. 3–8 steps a stakeholder watches, each with AC ids.>
 1. <step> (AC1.1)
 
+## Reuse
+<Only for an artifact other people install and run (a CLI, skill, plugin, MCP server, API); otherwise
+delete. See profiles/prototype.md, "Reusable artifacts".>
+- Artifact-Dir: <folder the artifact lives in, e.g. artifact/; code outside it is only read>
+- Build target: <the app, data or environment it is developed against>
+- Held-out target: <another of the same kind, unseen while building, and where it comes from>
+- Run: <the one command, after the README's setup>
+- Model access: <environment variables for endpoint, key and model | n/a>
+- Cost: <what each run reports (model, tokens, time) and the budget, e.g. ≤ 50k tokens a run>
+- Ships from: <main after each green phase | at finish>
+
+**Reuse criteria**
+- AC-U1: Given the held-out target, when <the Run command>, then <the same bar as on the build target>, with no
+  change to the artifact and nothing in it keyed to the build target.
+- AC-U2: Given a fresh clone and only the README's setup, when <the Run command>, then it completes with no
+  human step and writes results to <the results folder>.
+- AC-U3: Given a run, then it reports model, tokens and time within <the Cost budget>, and no key appears in
+  code, logs or output.
+
 ## Assumptions
 - <Decisions made without asking, marked (assumed), so they are visible at approval>
 

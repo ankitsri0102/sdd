@@ -51,7 +51,11 @@ interfaces the plan assumes actually exist.
     piece (its own auth check, logger, config loader, error format), or a concern from the
     spec's `## Cross-cutting` with no task that tests it, is **Important**. The standards the
     feature touches should be in `## Global Constraints`.
-14. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
+14. **Reuse.** If the spec has a `## Reuse` section, each `AC-U` criterion has a task whose Done
+   when runs it for real: the held-out target, a cold start from a fresh clone and the README,
+   the cost report. A missing one is **Critical**; a task whose check only runs on the build
+   target is **Important**.
+15. **Spec defects.** If the plan is fine but the *spec* is ambiguous or contradictory, report
     it separately. The plan can't fix that.
 
 ## Severity

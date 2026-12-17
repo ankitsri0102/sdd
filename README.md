@@ -378,6 +378,28 @@ mechanisms keep that safe:
 The script tracks the clock (`Timebox:` + `Started:` in the spec) and warns when a stage runs
 over its share. Scope is cut; evidence never is.
 
+**In a workspace that already has files** (a team repo with rules, starter material, install
+scripts, CI), Stage 0 takes stock instead of bootstrapping. It reads the rules files and records
+the hard rules as constraints. It lists the tools that are installed or can be installed on demand
+(`Tooling:`) and the CI that runs on push. Stage 2 then picks the tool each piece of evidence
+needs: a browser driver for UI, a load tool for latency, a sandbox for untrusted inputs.
+
+**Reusable artifacts.** When the prototype is something others install and run (a CLI, skill,
+plugin, MCP server, API), the spec gets a `## Reuse` section:
+
+- `Artifact-Dir:` keeps the build in its own folder; code outside it is read only, with no
+  project map or baseline needed.
+- It names a **held-out target** of the same kind, left unseen while building, and the **one run
+  command**.
+- For LLM calls: environment variables only, batched and cached calls, and a per-run report of
+  model, tokens and time against a budget.
+- Three criteria follow, and `assess` checks that the plan and validation carry them:
+  - **AC-U1:** it works unchanged on the held-out target, with nothing keyed to the build target;
+  - **AC-U2:** a cold start from a fresh clone and the README alone;
+  - **AC-U3:** the cost report is within budget, with no key in code, logs or output.
+- The plan auditor and final reviewer treat code written for the build target, or a leaked key,
+  as Critical.
+
 To inspect state by hand, from the target repo's root (`<skill-dir>` is wherever the skill
 lives: `.claude/skills/sdd`, `.github/skills/sdd`, `.cursor/skills/sdd`, `.agents/skills/sdd`, the
 same under `~`, or the installed plugin's `skills/sdd`):

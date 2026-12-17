@@ -31,6 +31,12 @@ Load `disciplines/verification-before-completion.md` now. **Prototype profile:**
 Stage 4 changes in `profiles/prototype.md`: a lighter review, the Demo Script as the evidence
 walk, and a `## Production gaps` section.
 
+**Reusable artifact** (the spec has `## Reuse`): the AC-U criteria go in the evidence matrix, run
+on the final commit: the held-out target (with a `grep` of the artifact for the build target's
+names), the cold start from a fresh clone and the README alone, and the cost report (model, tokens,
+time, no key in the output). If CI runs on push, record that run too. Any of them failing is a
+FAIL (`profiles/prototype.md`, "Reusable artifacts").
+
 ## 2. Automated gates
 
 Run every check the project has: tests, lint, types, build. Use the commands in
